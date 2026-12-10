@@ -1,0 +1,13 @@
+name: FFA-KB
+version: '1.0'
+main: ffa.Arena
+api-version: '1.21.4'
+depend: [AuthMe]
+softdepend: [SkinsRestorer]
+commands:
+  ffareset:
+    description: Restore the arena
+    permission: ffa.reset
+permissions:
+  ffa.reset:
+    default: op

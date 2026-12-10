@@ -1,0 +1,33 @@
+name: Build FFA KB
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn --batch-mode --no-transfer-progress verify
+      - name: Assemble server files
+        shell: bash
+        run: |
+          mkdir -p dist/plugins
+          cp target/ffa-kb-1.0.jar dist/plugins/
+          unzip -q arena-world.zip -d dist/.world-import
+          mv dist/.world-import/FFA_KB_Spruce_Ready dist/world
+          rm -rf dist/world/datapacks
+          cp -r dist/world dist/ffa_baseline
+          rmdir dist/.world-import
+          cp server.properties commands.yml README.md dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffa-kb-paper-1.21.4
+          path: dist/
+          if-no-files-found: error
