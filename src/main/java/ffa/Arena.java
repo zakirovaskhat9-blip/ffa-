@@ -3,6 +3,7 @@ package ffa;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.Comparator;
 import java.lang.reflect.Method;
 import org.bukkit.*;
 import org.bukkit.block.*;
