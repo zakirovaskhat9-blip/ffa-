@@ -904,7 +904,35 @@ public final class Arena extends JavaPlugin implements Listener {
         }
         return null;
     }
+    private void sendToIsland(CommandSender sender) {
+        if(!(sender instanceof Player player)){
+            sender.sendMessage("Команда /spawn доступна в игре.");
+            return;
+        }
+        if(!joined.contains(player.getUniqueId()) || !authenticated(player)){
+            player.sendMessage(Component.text("Сначала войди на сервер через /login или /reg.",NamedTextColor.RED));
+            return;
+        }
+        if(player.teleport(spawn())){
+            clearFallProtection(player);
+            player.sendMessage(Component.text("Ты на спавне FFA.",NamedTextColor.GREEN));
+        }
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void routeIslandSpawn(PlayerCommandPreprocessEvent event){
+        // Keep the arena's /spawn bound to the same island even with EssentialsX Spawn present.
+        if(event.getMessage().trim().equalsIgnoreCase("/spawn")){
+            event.setCancelled(true);
+            sendToIsland(event.getPlayer());
+        }
+    }
+
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
+        if(command.getName().equalsIgnoreCase("spawn")){
+            sendToIsland(sender);
+            return true;
+        }
         if(args.length>0&&args[0].equalsIgnoreCase("status")){
             sender.sendMessage("Восстановление: "+(work==null?"ожидание":"активно")+", изменений: "+dirty.size()+", в очереди: "+scheduled.size());
             return true;
