@@ -26,6 +26,11 @@ jobs:
           cp -r dist/world dist/ffa_baseline
           rmdir dist/.world-import
           cp server.properties commands.yml README.md dist/
+          voicechat_version="$(curl --fail --silent --show-error --retry 3 https://api.modrinth.com/v2/version/3Br8wxJY)"
+          voicechat_url="$(jq -er '.files[] | select(.filename == "voicechat-bukkit-2.6.27.jar") | .url' <<< "$voicechat_version")"
+          voicechat_hash="$(jq -er '.files[] | select(.filename == "voicechat-bukkit-2.6.27.jar") | .hashes.sha512' <<< "$voicechat_version")"
+          curl --fail --silent --show-error --location --retry 3 "$voicechat_url" -o dist/plugins/voicechat-bukkit-2.6.27.jar
+          printf '%s  %s\n' "$voicechat_hash" dist/plugins/voicechat-bukkit-2.6.27.jar | sha512sum -c -
       - uses: actions/upload-artifact@v4
         with:
           name: ffa-kb-paper-1.21.4
