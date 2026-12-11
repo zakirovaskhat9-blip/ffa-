@@ -125,7 +125,9 @@ public final class Arena extends JavaPlugin implements Listener {
             arena.getWorldBorder().setSize(400);
             arena.setSpawnLocation(0,274,0,180);
             arena.setGameRule(GameRule.RANDOM_TICK_SPEED,0);
+            arena.setDifficulty(Difficulty.NORMAL);
             arena.setGameRule(GameRule.DO_MOB_SPAWNING,false);
+            arena.setGameRule(GameRule.KEEP_INVENTORY,false);
             journal=getDataFolder().toPath().resolve("dirty.txt");
             if(Files.exists(journal))for(String line:Files.readAllLines(journal)){
                 String[] t=line.split(" ");
@@ -522,7 +524,7 @@ public final class Arena extends JavaPlugin implements Listener {
                 killer.sendMessage(Component.text("+20 монет за убийство",NamedTextColor.GOLD));
             }
             e.getEntity().getPersistentDataContainer().remove(kitBuffKey);
-            e.setKeepInventory(false);e.getDrops().clear();
+            e.setKeepInventory(false);
         }
     }
     @EventHandler public void respawn(PlayerRespawnEvent e){
