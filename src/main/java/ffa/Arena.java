@@ -124,8 +124,17 @@ public final class Arena extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
         Bukkit.getScheduler().runTaskTimer(this,this::checkFirstLandings,1L,1L);
         Bukkit.getScheduler().runTaskTimer(this,this::flush,100L,100L);
-        long period=Math.max(2,getConfig().getInt("reset-interval-minutes",20))*1200L;
-        Bukkit.getScheduler().runTaskTimer(this,this::startReset,period,period);
+        long intervalNanos=java.util.concurrent.TimeUnit.MINUTES.toNanos(
+                Math.max(2,getConfig().getInt("reset-interval-minutes",15)));
+        Bukkit.getScheduler().runTaskTimer(this,new Runnable(){
+            private long deadline=System.nanoTime()+intervalNanos;
+            @Override public void run(){
+                long now=System.nanoTime();
+                if(now-deadline<0 || work!=null)return;
+                startReset();
+                deadline=now+intervalNanos;
+            }
+        },20L,20L);
         if(!dirty.isEmpty())Bukkit.getScheduler().runTaskLater(this,this::startReset,100L);
     }
     private boolean authenticated(Player p) {
