@@ -32,8 +32,14 @@ public final class Arena extends JavaPlugin implements Listener {
     private final Set<Pos> dirty=new HashSet<>();
     private final Set<Pos> pending=new HashSet<>();
     private List<Pos> work;
-    private int cursor, ticks;
-    private boolean lifted, loadingChunks;
+    private record ChunkPos(int x,int z) {}
+    private final Set<Pos> scheduled=new HashSet<>(), journaled=new HashSet<>();
+    private final Set<ChunkPos> loading=new HashSet<>(), failedChunks=new HashSet<>();
+    private final LinkedHashMap<ChunkPos,Boolean> pinned=new LinkedHashMap<>(16,0.75f,true);
+    private final ArrayDeque<UUID> relocation=new ArrayDeque<>();
+    private int cursor;
+    private long resetDeadline, resetId;
+    private boolean lifted;
     private Path journal;
 
     private record RequiredPack(UUID id, String url, byte[] hash) {}
@@ -110,7 +116,10 @@ public final class Arena extends JavaPlugin implements Listener {
             journal=getDataFolder().toPath().resolve("dirty.txt");
             if(Files.exists(journal))for(String line:Files.readAllLines(journal)){
                 String[] t=line.split(" ");
-                if(t.length==3)dirty.add(new Pos(Integer.parseInt(t[0]),Integer.parseInt(t[1]),Integer.parseInt(t[2])));
+                if(t.length==3){
+                    Pos pos=new Pos(Integer.parseInt(t[0]),Integer.parseInt(t[1]),Integer.parseInt(t[2]));
+                    dirty.add(pos);journaled.add(pos);
+                }
             }
         } catch(Exception error) {
             getLogger().severe("FFA startup failed: "+error);
@@ -146,17 +155,19 @@ public final class Arena extends JavaPlugin implements Listener {
         for(Player p:Bukkit.getOnlinePlayers()){
             if(joined.contains(p.getUniqueId())||!authenticated(p))continue;
             if (!requiredPacks.isEmpty() && loadedPacks.getOrDefault(p.getUniqueId(), Set.of()).size()!=requiredPacks.size()) continue;
+            boolean firstVisit=!p.getPersistentDataContainer().has(kitGiven,PersistentDataType.BYTE);
             joined.add(p.getUniqueId());
-            p.teleport(spawn());
+            if(firstVisit || p.getWorld()!=arena || p.getLocation().getY()<48) p.teleport(spawn());
+            else if(stuck(p))surface(p);
             p.setGameMode(GameMode.SURVIVAL);
             clearFallProtection(p);
-            if(!p.getPersistentDataContainer().has(kitGiven,PersistentDataType.BYTE))giveKit(p);
+            if(firstVisit)giveKit(p);
             else upgradeKitPotions(p);
         }
     }
     @EventHandler public void join(PlayerJoinEvent e){
         requestPacks(e.getPlayer());
-        e.getPlayer().sendMessage("���� �室: /reg <��஫�>. ��� ��ॣ����஢��: /login <��஫�>.");
+        e.getPlayer().sendMessage("Первый вход: /reg <пароль>. Уже зарегистрирован: /login <пароль>.");
     }
     @EventHandler public void quit(PlayerQuitEvent e){
         loadedPacks.remove(e.getPlayer().getUniqueId());
@@ -337,17 +348,24 @@ public final class Arena extends JavaPlugin implements Listener {
         if(b==null||b.getWorld()!=arena)return;
         if(b.getX()<-200||b.getX()>199||b.getZ()<-200||b.getZ()>199||b.getY()<=48)return;
         Pos pos=new Pos(b.getX(),b.getY(),b.getZ());
-        if(dirty.add(pos))pending.add(pos);
+        dirty.add(pos);
+        if(!journaled.contains(pos))pending.add(pos);
     }
     private void change(Player p,Block b,Cancellable e){
         if(b.getWorld()!=arena)return;
-        if(work!=null||b.getType()==Material.BEDROCK||safe(b.getLocation())||safe(p.getLocation())
+        if(isRestoring(b)||b.getType()==Material.BEDROCK||safe(b.getLocation())||safe(p.getLocation())
             ||!joined.contains(p.getUniqueId()))e.setCancelled(true);
-        else record(b);
+        else {
+            record(b);
+            for(var face:List.of(BlockFace.NORTH,BlockFace.SOUTH,BlockFace.EAST,BlockFace.WEST,BlockFace.UP,BlockFace.DOWN)){
+                Block neighbor=b.getRelative(face);
+                if(!neighbor.getType().isAir())record(neighbor);
+            }
+        }
     }
     private void natural(Block b,Cancellable e){
         if(b.getWorld()!=arena)return;
-        if(work!=null||safe(b.getLocation()))e.setCancelled(true);else record(b);
+        if(isRestoring(b)||safe(b.getLocation()))e.setCancelled(true);else record(b);
     }
     @EventHandler(ignoreCancelled=true) public void place(BlockPlaceEvent e){
         change(e.getPlayer(),e.getBlock(),e);
@@ -365,7 +383,7 @@ public final class Arena extends JavaPlugin implements Listener {
     @EventHandler(ignoreCancelled=true) public void spread(BlockSpreadEvent e){natural(e.getBlock(),e);}
     @EventHandler(ignoreCancelled=true) public void leaf(LeavesDecayEvent e){natural(e.getBlock(),e);}
     @EventHandler(ignoreCancelled=true) public void entity(EntityChangeBlockEvent e){natural(e.getBlock(),e);}
-    @EventHandler(ignoreCancelled=true) public void physics(BlockPhysicsEvent e){record(e.getBlock());}
+
     @EventHandler(ignoreCancelled=true) public void piston(BlockPistonExtendEvent e){
         for(Block b:e.getBlocks()){natural(b,e);natural(b.getRelative(e.getDirection()),e);}
         natural(e.getBlock().getRelative(e.getDirection()),e);
@@ -375,7 +393,7 @@ public final class Arena extends JavaPlugin implements Listener {
         natural(e.getBlock().getRelative(e.getDirection()),e);
     }
     private void explode(List<Block> blocks){
-        blocks.removeIf(b->b.getWorld()==arena&&(work!=null||safe(b.getLocation())||b.getType()==Material.BEDROCK));
+        blocks.removeIf(b->b.getWorld()==arena&&(isRestoring(b)||safe(b.getLocation())||b.getType()==Material.BEDROCK));
         blocks.forEach(this::record);
     }
     @EventHandler(ignoreCancelled=true) public void explode(EntityExplodeEvent e){explode(e.blockList());}
@@ -383,7 +401,7 @@ public final class Arena extends JavaPlugin implements Listener {
     @EventHandler(ignoreCancelled=true) public void inventory(InventoryOpenEvent e){
         Location l=e.getInventory().getLocation();
         if(l!=null&&l.getWorld()==arena){
-            if(work!=null)e.setCancelled(true);
+            if(isRestoring(l.getBlock()))e.setCancelled(true);
             else if(e.getInventory().getHolder() instanceof DoubleChest chest){
                 if(chest.getLeftSide() instanceof BlockState side)record(side.getBlock());
                 if(chest.getRightSide() instanceof BlockState side)record(side.getBlock());
@@ -394,61 +412,155 @@ public final class Arena extends JavaPlugin implements Listener {
         if(journal==null||pending.isEmpty())return;
         try(BufferedWriter out=Files.newBufferedWriter(journal,StandardOpenOption.CREATE,StandardOpenOption.APPEND)){
             for(Pos p:pending){out.write(p.x+" "+p.y+" "+p.z);out.newLine();}
+            journaled.addAll(pending);
             pending.clear();
         }catch(IOException ex){getLogger().warning("Reset journal: "+ex);}
     }
-    @Override public void onDisable(){flush();}
-    private void startReset(){
-        if(work!=null)return;
-        flush();work=new ArrayList<>(dirty);work.sort(Comparator.comparingInt(Pos::y).reversed());
-        cursor=0;ticks=0;lifted=false;
-        for(Player p:arena.getPlayers()){p.closeInventory();p.sendMessage("�७� ���������� ᢥ��� ����.");}
+    private boolean isRestoring(Block block) {
+        return work!=null && scheduled.contains(new Pos(block.getX(),block.getY(),block.getZ()));
+    }
+
+    @Override public void onDisable(){
+        flush();
+        for(ChunkPos pos:List.copyOf(pinned.keySet()))unpin(pos);
+    }
+
+    private void startReset() {
+        if(work!=null || dirty.isEmpty())return;
+        flush();
+        work=new ArrayList<>(dirty);
+        work.sort(Comparator.comparingInt(Pos::y).reversed()
+                .thenComparingInt(p->p.x>>4).thenComparingInt(p->p.z>>4));
+        scheduled.addAll(work);
+        cursor=0;
+        lifted=false;
+        resetId++;
+        resetDeadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        arena.getPlayers().forEach(p->p.sendMessage("Арена обновляется сверху вниз. Строить можно вне участков восстановления."));
+        getLogger().info("Arena reset started: "+work.size()+" tracked blocks, "+arena.getPlayers().size()+" players online.");
         new org.bukkit.scheduler.BukkitRunnable(){
-            @Override public void run(){if(resetTick())cancel();}
+            @Override public void run(){
+                try {if(resetTick())cancel();}
+                catch(RuntimeException ex){getLogger().log(java.util.logging.Level.SEVERE,"Arena reset interrupted",ex);finishReset();cancel();}
+            }
         }.runTaskTimer(this,1L,1L);
     }
-    private boolean resetTick(){
-        ticks++;
-        int target=(int)Math.min(work.size(),Math.ceil(work.size()*ticks/1200.0));
-        long until=System.nanoTime()+2_000_000L;
-        while(cursor<target&&System.nanoTime()<until){
-            Pos p=work.get(cursor);
-            if(!lifted&&p.y<70){lift();lifted=true;}
-            int cx=p.x>>4,cz=p.z>>4;
-            if(!arena.isChunkLoaded(cx,cz)||!baseline.isChunkLoaded(cx,cz)){
-                if(!loadingChunks){
-                    loadingChunks=true;
-                    java.util.concurrent.CompletableFuture.allOf(arena.getChunkAtAsync(cx,cz),baseline.getChunkAtAsync(cx,cz))
+
+    private void unpin(ChunkPos pos) {
+        arena.removePluginChunkTicket(pos.x,pos.z,this);
+        baseline.removePluginChunkTicket(pos.x,pos.z,this);
+        pinned.remove(pos);
+    }
+
+    private boolean loadPair(ChunkPos pos) {
+        if(pinned.get(pos)!=null)return true;
+        if(!arena.isChunkLoaded(pos.x,pos.z) || !baseline.isChunkLoaded(pos.x,pos.z)){
+            if(loading.size()<8 && loading.add(pos)){
+                long run=resetId;
+                java.util.concurrent.CompletableFuture.allOf(
+                        arena.getChunkAtAsync(pos.x,pos.z),baseline.getChunkAtAsync(pos.x,pos.z))
                         .whenComplete((ok,error)->Bukkit.getScheduler().runTask(this,()->{
-                            loadingChunks=false;
-                            if(error!=null)getLogger().warning("Chunk loading: "+error);
+                            if(work==null||run!=resetId)return;
+                            loading.remove(pos);
+                            if(error!=null){
+                                failedChunks.add(pos);
+                                getLogger().warning("Could not load arena chunk "+pos+": "+error);
+                            }else if(arena.isChunkLoaded(pos.x,pos.z) && baseline.isChunkLoaded(pos.x,pos.z))pin(pos);
                         }));
+            }
+            return false;
+        }
+        pin(pos);
+        return true;
+    }
+
+    private void pin(ChunkPos pos) {
+        if(pinned.get(pos)!=null)return;
+        if(pinned.size()>=48)unpin(pinned.keySet().iterator().next());
+        arena.addPluginChunkTicket(pos.x,pos.z,this);
+        baseline.addPluginChunkTicket(pos.x,pos.z,this);
+        pinned.put(pos,true);
+    }
+
+    private ChunkPos chunkOf(Pos pos){return new ChunkPos(pos.x>>4,pos.z>>4);}
+
+    private void restoreBlock(Pos p) {
+        Block src=baseline.getBlockAt(p.x,p.y,p.z),dst=arena.getBlockAt(p.x,p.y,p.z);
+        BlockData data=src.getBlockData();
+        if(!data.equals(dst.getBlockData()))dst.setBlockData(data,false);
+        switch(src.getType()){
+            case CHEST, TRAPPED_CHEST, BARREL, FURNACE, BLAST_FURNACE, SMOKER, DISPENSER, DROPPER, HOPPER -> {
+                if(src.getState() instanceof Container original && dst.getState() instanceof Container live){
+                    ItemStack[] contents=original.getSnapshotInventory().getContents();
+                    if(contents.length==live.getSnapshotInventory().getSize()){
+                        live.getSnapshotInventory().setContents(contents);
+                        live.update(true,false);
+                    }
                 }
-                return false;
             }
-            Block src=baseline.getBlockAt(p.x,p.y,p.z),dst=arena.getBlockAt(p.x,p.y,p.z);
-            BlockData data=src.getBlockData();
-            dst.setBlockData(data,false);
-            if(src.getState() instanceof Container original&&dst.getState() instanceof Container live){
-                live.getSnapshotInventory().setContents(original.getSnapshotInventory().getContents());
-                live.update(true,false);
+            default -> { }
+        }
+    }
+
+    private boolean resetTick() {
+        long now=System.nanoTime();
+        if(now-resetDeadline>=0){finishReset();return true;}
+        if(!relocation.isEmpty()){
+            for(int count=0;count<4&&!relocation.isEmpty();count++){
+                Player player=Bukkit.getPlayer(relocation.removeFirst());
+                if(player!=null&&player.getWorld()==arena&&joined.contains(player.getUniqueId()))surface(player);
             }
+            return false;
+        }
+        long until=now+2_500_000L;
+        for(int i=cursor;i<Math.min(work.size(),cursor+256)&&loading.size()<8&&System.nanoTime()<until;i++){
+            ChunkPos pos=chunkOf(work.get(i));
+            if(!failedChunks.contains(pos)&&(pinned.size()<48||i==cursor))loadPair(pos);
+        }
+        for(int changes=0;cursor<work.size()&&changes<256&&System.nanoTime()<until;changes++){
+            Pos p=work.get(cursor);
+            if(!lifted&&p.y<70){queueRelocation();lifted=true;return false;}
+            ChunkPos chunk=chunkOf(p);
+            if(failedChunks.contains(chunk)){cursor++;continue;}
+            if(!loadPair(chunk))return false;
+            restoreBlock(p);
+            scheduled.remove(p);
+            dirty.remove(p);
             cursor++;
         }
         if(cursor<work.size())return false;
-        if(!lifted)lift();
-        for(Player p:arena.getPlayers())if(!safe(p.getLocation())&&(!p.getLocation().getBlock().isPassable()||!p.getEyeLocation().getBlock().isPassable()))surface(p);
-        arena.save();
-        dirty.clear();pending.clear();work=null;
-        try{Files.deleteIfExists(journal);}catch(IOException ex){getLogger().warning("Reset journal: "+ex);}
-        for(Player p:arena.getPlayers())p.sendMessage("�७� ���������.");
+        if(!lifted){queueRelocation();lifted=true;return false;}
+        finishReset();
         return true;
     }
-    private void lift(){for(Player p:arena.getPlayers())if(joined.contains(p.getUniqueId()))surface(p);}
+
+    private void queueRelocation(){
+        for(Player player:arena.getPlayers())
+            if(joined.contains(player.getUniqueId())&&!safe(player.getLocation()))relocation.add(player.getUniqueId());
+    }
+
+    private boolean stuck(Player player){
+        return !safe(player.getLocation())&&(!player.getLocation().getBlock().isPassable()
+                ||!player.getEyeLocation().getBlock().isPassable());
+    }
+
+    private void finishReset() {
+        int left=scheduled.size();
+        scheduled.clear();loading.clear();failedChunks.clear();relocation.clear();
+        for(ChunkPos pos:List.copyOf(pinned.keySet()))unpin(pos);
+        work=null;
+        flush();
+        for(Player player:arena.getPlayers()){
+            if(joined.contains(player.getUniqueId())&&stuck(player))surface(player);
+            player.sendMessage(left==0?"Арена обновлена.":"Цикл завершён. Оставшиеся блоки: "+left+". Они будут обработаны в следующем цикле.");
+        }
+        getLogger().info("Arena reset completed; "+left+" blocks deferred.");
+    }
     private void surface(Player p){
         int x=Math.clamp(p.getLocation().getBlockX(),-199,198), z=Math.clamp(p.getLocation().getBlockZ(),-199,198);
         for(int radius=0;radius<=8;radius++)for(int dx=-radius;dx<=radius;dx++)for(int dz=-radius;dz<=radius;dz++){
             if(Math.max(Math.abs(dx),Math.abs(dz))!=radius||Math.abs(x+dx)>=200||Math.abs(z+dz)>=200)continue;
+            if(!arena.isChunkLoaded((x+dx)>>4,(z+dz)>>4))continue;
             for(int y=245;y>48;y--){
                 Block ground=arena.getBlockAt(x+dx,y,z+dz);
                 var m=ground.getType();
@@ -461,7 +573,16 @@ public final class Arena extends JavaPlugin implements Listener {
         p.teleport(spawn());
         clearFallProtection(p);
     }
-    @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){startReset();return true;}
+    @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
+        if(args.length>0&&args[0].equalsIgnoreCase("status")){
+            sender.sendMessage("Восстановление: "+(work==null?"ожидание":"активно")+", изменений: "+dirty.size()+", в очереди: "+scheduled.size());
+            return true;
+        }
+        if(work!=null)sender.sendMessage("Восстановление уже идёт.");
+        else if(dirty.isEmpty())sender.sendMessage("Отслеживаемых изменений нет.");
+        else startReset();
+        return true;
+    }
 }
 
 
