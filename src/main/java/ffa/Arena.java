@@ -217,8 +217,7 @@ public final class Arena extends JavaPlugin implements Listener {
     public void leaveSpawn(PlayerMoveEvent event) {
         if (event instanceof PlayerTeleportEvent || !joined.contains(event.getPlayer().getUniqueId())) return;
         Location to = event.getTo();
-        if (to == null || to.getWorld() != arena || !safe(event.getFrom()) || safe(to)
-                || to.getY() >= event.getFrom().getY()) return;
+        if (to == null || to.getWorld() != arena || !safe(event.getFrom()) || safe(to)) return;
         firstFall.add(event.getPlayer().getUniqueId());
     }
 
