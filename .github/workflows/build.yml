@@ -31,6 +31,9 @@ jobs:
           voicechat_hash="$(jq -er '.files[] | select(.filename == "voicechat-bukkit-2.6.27.jar") | .hashes.sha512' <<< "$voicechat_version")"
           curl --fail --silent --show-error --location --retry 3 "$voicechat_url" -o dist/plugins/voicechat-bukkit-2.6.27.jar
           printf '%s  %s\n' "$voicechat_hash" dist/plugins/voicechat-bukkit-2.6.27.jar | sha512sum -c -
+          curl --fail --silent --show-error --location --retry 3 'https://hangarcdn.papermc.io/plugins/xEzka1903/ArmorTrimEdit/versions/2.3.0/PAPER/armortrimedit-2.3.0-shaded.jar' -o dist/plugins/ArmorTrimEdit-2.3.0.jar
+          unzip -tq dist/plugins/ArmorTrimEdit-2.3.0.jar
+          unzip -p dist/plugins/ArmorTrimEdit-2.3.0.jar plugin.yml | grep -i 'armortrimedit'
       - uses: actions/upload-artifact@v4
         with:
           name: ffa-kb-paper-1.21.4
