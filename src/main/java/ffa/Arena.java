@@ -36,7 +36,9 @@ public final class Arena extends JavaPlugin implements Listener {
     private World arena, baseline;
     private Method auth;
     private Object authApi;
-    private NamespacedKey kitGiven, kitPotionKey, kitBuffKey, coinKey, kitLayoutKey, npcKey;
+    private NamespacedKey kitGiven, kitPotionKey, kitBuffKey, coinKey, kitLayoutKey, npcKey, droppedAtKey;
+    private long dropCleanupCutoff;
+    private final Set<UUID> dropCleanupQueue=new LinkedHashSet<>();
     private final Set<UUID> joined=new HashSet<>(), firstFall=new HashSet<>();
     private final Set<Pos> dirty=new HashSet<>();
     private final Set<Pos> pending=new HashSet<>();
@@ -147,11 +149,23 @@ public final class Arena extends JavaPlugin implements Listener {
         coinKey=new NamespacedKey(this,"coins");
         kitLayoutKey=new NamespacedKey(this,"kit_layout");
         npcKey=new NamespacedKey(this,"spawn_npc");
+        droppedAtKey=new NamespacedKey(this,"dropped_at");
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTask(this,this::setupSpawnNpcs);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
         Bukkit.getScheduler().runTaskTimer(this,this::refreshSidebars,20L,20L);
         Bukkit.getScheduler().runTaskTimer(this,this::liftItems,1L,1L);
+        Bukkit.getScheduler().runTaskTimer(this,this::cleanQueuedDrops,1L,1L);
+        Bukkit.getScheduler().runTaskTimer(this,new Runnable(){
+            private final long interval=java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
+            private long deadline=System.nanoTime()+interval;
+            @Override public void run(){
+                long now=System.nanoTime();
+                if(now-deadline<0)return;
+                deadline=now+interval;
+                startDropCleanup();
+            }
+        },20L,20L);
         Bukkit.getScheduler().runTaskTimer(this,this::checkFirstLandings,1L,1L);
         Bukkit.getScheduler().runTaskTimer(this,this::flush,100L,100L);
         long intervalNanos=java.util.concurrent.TimeUnit.MINUTES.toNanos(
@@ -707,6 +721,49 @@ public final class Arena extends JavaPlugin implements Listener {
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
     public void suppressRestoreDrops(ItemSpawnEvent event){
         if(replacingBlock&&event.getEntity().getWorld()==arena)event.setCancelled(true);
+    }
+
+    private boolean isArenaDrop(Item item){
+        if(item.getWorld()!=arena)return false;
+        Location l=item.getLocation();
+        return l.getX()>=-200&&l.getX()<200&&l.getZ()>=-200&&l.getZ()<200;
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void rememberDropTime(ItemSpawnEvent event){
+        Item item=event.getEntity();
+        if(isArenaDrop(item)){
+            item.getPersistentDataContainer().set(droppedAtKey,PersistentDataType.LONG,System.currentTimeMillis());
+        }
+    }
+
+    @EventHandler public void queueDropsFromLoadedChunks(org.bukkit.event.world.EntitiesLoadEvent event){
+        if(event.getWorld()!=arena || dropCleanupCutoff==0)return;
+        for(Entity entity:event.getEntities()){
+            if(entity instanceof Item item&&shouldClean(item))dropCleanupQueue.add(item.getUniqueId());
+        }
+    }
+
+    private boolean shouldClean(Item item){
+        return isArenaDrop(item) && item.getPersistentDataContainer()
+                .getOrDefault(droppedAtKey,PersistentDataType.LONG,0L)<=dropCleanupCutoff;
+    }
+
+    private void startDropCleanup(){
+        dropCleanupCutoff=System.currentTimeMillis();
+        for(Item item:arena.getEntitiesByClass(Item.class)){
+            if(shouldClean(item))dropCleanupQueue.add(item.getUniqueId());
+        }
+    }
+
+    private void cleanQueuedDrops(){
+        long deadline=System.nanoTime()+1_000_000L;
+        var iterator=dropCleanupQueue.iterator();
+        for(int count=0;count<64&&iterator.hasNext()&&System.nanoTime()<deadline;count++){
+            Entity entity=Bukkit.getEntity(iterator.next());
+            iterator.remove();
+            if(entity instanceof Item item&&item.isValid()&&shouldClean(item))item.remove();
+        }
     }
 
     private void queueDroppedItems(){
