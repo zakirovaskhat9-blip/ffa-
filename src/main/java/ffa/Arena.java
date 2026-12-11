@@ -27,7 +27,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private World arena, baseline;
     private Method auth;
     private Object authApi;
-    private NamespacedKey kitGiven;
+    private NamespacedKey kitGiven, kitPotionKey, kitBuffKey;
     private final Set<UUID> joined=new HashSet<>(), firstFall=new HashSet<>();
     private final Set<Pos> dirty=new HashSet<>();
     private final Set<Pos> pending=new HashSet<>();
@@ -118,6 +118,8 @@ public final class Arena extends JavaPlugin implements Listener {
             return;
         }
         kitGiven=new NamespacedKey(this,"kit_given");
+        kitPotionKey=new NamespacedKey(this,"kit_potion");
+        kitBuffKey=new NamespacedKey(this,"kit_buff");
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
         Bukkit.getScheduler().runTaskTimer(this,this::checkFirstLandings,1L,1L);
@@ -140,6 +142,7 @@ public final class Arena extends JavaPlugin implements Listener {
             p.setGameMode(GameMode.SURVIVAL);
             clearFallProtection(p);
             if(!p.getPersistentDataContainer().has(kitGiven,PersistentDataType.BYTE))giveKit(p);
+            else upgradeKitPotions(p);
         }
     }
     @EventHandler public void join(PlayerJoinEvent e){
@@ -163,14 +166,7 @@ public final class Arena extends JavaPlugin implements Listener {
             new ItemStack(Material.COBWEB,24),new ItemStack(Material.FLINT_AND_STEEL),new ItemStack(Material.BUCKET,8),
             new ItemStack(Material.OAK_LOG,64),new ItemStack(Material.COBBLESTONE,64),new ItemStack(Material.ENDER_PEARL));
         for(int i=0;i<4;i++)inv.addItem(new ItemStack(Material.WATER_BUCKET));
-        ItemStack potion=new ItemStack(Material.SPLASH_POTION,8);
-        PotionMeta meta=(PotionMeta)potion.getItemMeta();
-        meta.setDisplayName("���� I + ������� I");
-        meta.setMaxStackSize(8);
-        int duration=getConfig().getInt("potion-seconds",90)*20;
-        meta.addCustomEffect(new PotionEffect(PotionEffectType.STRENGTH,duration,0),true);
-        meta.addCustomEffect(new PotionEffect(PotionEffectType.SPEED,duration,0),true);
-        potion.setItemMeta(meta);inv.addItem(potion);
+        inv.addItem(kitPotion(8));
         var health=Objects.requireNonNull(p.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH));
         health.setBaseValue(40);p.setHealth(health.getValue());
         p.getPersistentDataContainer().set(kitGiven,PersistentDataType.BYTE,(byte)1);
@@ -178,10 +174,85 @@ public final class Arena extends JavaPlugin implements Listener {
         if(skin.matches("[A-Za-z0-9_]{1,32}")&&Bukkit.getPluginManager().isPluginEnabled("SkinsRestorer"))
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(),"skin set "+skin+" "+p.getName());
     }
+    private static final List<PotionEffectType> KIT_EFFECTS=List.of(PotionEffectType.STRENGTH,PotionEffectType.SPEED);
+
+    private ItemStack kitPotion(int amount) {
+        ItemStack item=new ItemStack(Material.SPLASH_POTION,amount);
+        PotionMeta meta=(PotionMeta)item.getItemMeta();
+        meta.displayName(net.kyori.adventure.text.Component.translatable("effect.minecraft.strength")
+                .append(net.kyori.adventure.text.Component.text(" I + "))
+                .append(net.kyori.adventure.text.Component.translatable("effect.minecraft.speed"))
+                .append(net.kyori.adventure.text.Component.text(" I")));
+        meta.setMaxStackSize(8);
+        for (PotionEffectType type:KIT_EFFECTS) {
+            meta.addCustomEffect(new PotionEffect(type,PotionEffect.INFINITE_DURATION,0),true);
+        }
+        meta.getPersistentDataContainer().set(kitPotionKey,PersistentDataType.BYTE,(byte)1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean legacyKitPotion(ItemStack item) {
+        if(item==null || item.getType()!=Material.SPLASH_POTION
+                || !(item.getItemMeta() instanceof PotionMeta meta)
+                || !meta.hasMaxStackSize() || meta.getMaxStackSize()!=8
+                || meta.getPersistentDataContainer().has(kitPotionKey,PersistentDataType.BYTE)) return false;
+        return meta.getCustomEffects().size()==KIT_EFFECTS.size() &&
+                KIT_EFFECTS.stream().allMatch(type->meta.getCustomEffects().stream()
+                        .anyMatch(effect->effect.getType().equals(type)&&effect.getAmplifier()==0));
+    }
+
+    private void upgradeKitPotions(Player player) {
+        PlayerInventory inventory=player.getInventory();
+        for(int slot=0;slot<inventory.getSize();slot++){
+            ItemStack item=inventory.getItem(slot);
+            if(legacyKitPotion(item))inventory.setItem(slot,kitPotion(item.getAmount()));
+        }
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void kitSplash(PotionSplashEvent event) {
+        ItemStack item=event.getPotion().getItem();
+        if(event.getEntity().getWorld()!=arena || !(item.getItemMeta() instanceof PotionMeta meta)
+                || !meta.getPersistentDataContainer().has(kitPotionKey,PersistentDataType.BYTE) && !legacyKitPotion(item)) return;
+        for(LivingEntity target:List.copyOf(event.getAffectedEntities())){
+            double intensity=event.getIntensity(target);
+            event.setIntensity(target,0);
+            if(intensity<=0 || !(target instanceof Player player) || !joined.contains(player.getUniqueId())
+                    || safe(player.getLocation())) continue;
+            player.getPersistentDataContainer().set(kitBuffKey,PersistentDataType.BYTE,(byte)1);
+            for(PotionEffectType type:KIT_EFFECTS) {
+                player.addPotionEffect(new PotionEffect(type,PotionEffect.INFINITE_DURATION,0));
+            }
+        }
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void keepKitBuffOnMilk(EntityPotionEffectEvent event) {
+        if(event.getCause()!=EntityPotionEffectEvent.Cause.MILK || !(event.getEntity() instanceof Player player)
+                || player.getWorld()!=arena || !player.getPersistentDataContainer().has(kitBuffKey,PersistentDataType.BYTE)) return;
+        PotionEffect old=event.getOldEffect();
+        if(old!=null && old.isInfinite() && KIT_EFFECTS.contains(old.getType()))event.setCancelled(true);
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void clearKitBuffOnTotem(EntityResurrectEvent event) {
+        if(!(event.getEntity() instanceof Player player) || player.getWorld()!=arena || event.getHand()==null
+                || !player.getPersistentDataContainer().has(kitBuffKey,PersistentDataType.BYTE))return;
+        player.getPersistentDataContainer().remove(kitBuffKey);
+        for(PotionEffectType type:KIT_EFFECTS) {
+            PotionEffect effect=player.getPotionEffect(type);
+            if(effect!=null&&effect.isInfinite())player.removePotionEffect(type);
+        }
+    }
+
     private static ItemStack ench(Material m,Enchantment e,int level){ItemStack i=new ItemStack(m);i.addEnchantment(e,level);return i;}
     private static ItemStack tool(Material m){ItemStack i=ench(m,Enchantment.EFFICIENCY,4);i.addEnchantment(Enchantment.UNBREAKING,3);return i;}
     @EventHandler public void death(PlayerDeathEvent e){
-        if(e.getEntity().getWorld()==arena){e.setKeepInventory(false);e.getDrops().clear();}
+        if(e.getEntity().getWorld()==arena){
+            e.getEntity().getPersistentDataContainer().remove(kitBuffKey);
+            e.setKeepInventory(false);e.getDrops().clear();
+        }
     }
     @EventHandler public void respawn(PlayerRespawnEvent e){
         if(e.getPlayer().getWorld()!=arena)return;
