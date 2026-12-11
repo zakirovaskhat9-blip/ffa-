@@ -15,6 +15,8 @@ import org.bukkit.event.*;
 import org.bukkit.event.block.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
 import org.bukkit.inventory.meta.PotionMeta;
@@ -34,7 +36,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private World arena, baseline;
     private Method auth;
     private Object authApi;
-    private NamespacedKey kitGiven, kitPotionKey, kitBuffKey;
+    private NamespacedKey kitGiven, kitPotionKey, kitBuffKey, coinKey, kitLayoutKey, npcKey;
     private final Set<UUID> joined=new HashSet<>(), firstFall=new HashSet<>();
     private final Set<Pos> dirty=new HashSet<>();
     private final Set<Pos> pending=new HashSet<>();
@@ -140,7 +142,11 @@ public final class Arena extends JavaPlugin implements Listener {
         kitGiven=new NamespacedKey(this,"kit_given");
         kitPotionKey=new NamespacedKey(this,"kit_potion");
         kitBuffKey=new NamespacedKey(this,"kit_buff");
+        coinKey=new NamespacedKey(this,"coins");
+        kitLayoutKey=new NamespacedKey(this,"kit_layout");
+        npcKey=new NamespacedKey(this,"spawn_npc");
         Bukkit.getPluginManager().registerEvents(this,this);
+        Bukkit.getScheduler().runTask(this,this::setupSpawnNpcs);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
         Bukkit.getScheduler().runTaskTimer(this,this::refreshSidebars,20L,20L);
         Bukkit.getScheduler().runTaskTimer(this,this::liftItems,1L,1L);
@@ -194,13 +200,13 @@ public final class Arena extends JavaPlugin implements Listener {
             ench(Material.DIAMOND_LEGGINGS,Enchantment.PROTECTION,3),
             ench(Material.DIAMOND_CHESTPLATE,Enchantment.PROTECTION,3),
             ench(Material.DIAMOND_HELMET,Enchantment.PROTECTION,3)});
-        inv.setItemInOffHand(new ItemStack(Material.TOTEM_OF_UNDYING));
-        inv.addItem(ench(Material.DIAMOND_SWORD,Enchantment.SHARPNESS,5),tool(Material.DIAMOND_PICKAXE),
-            tool(Material.DIAMOND_AXE),new ItemStack(Material.GOLDEN_APPLE,64),new ItemStack(Material.GOLDEN_APPLE,64),
-            new ItemStack(Material.COBWEB,24),new ItemStack(Material.FLINT_AND_STEEL),new ItemStack(Material.BUCKET,8),
-            new ItemStack(Material.OAK_LOG,64),new ItemStack(Material.COBBLESTONE,64),new ItemStack(Material.ENDER_PEARL));
-        for(int i=0;i<4;i++)inv.addItem(new ItemStack(Material.WATER_BUCKET));
-        inv.addItem(kitPotion(8));
+        ItemStack[] kit=kitItems();
+        int[] layout=kitLayout(p,kit);
+        for(int slot=0;slot<KIT_LAYOUT_SIZE;slot++){
+            ItemStack item=layout[slot]==-1?null:kit[layout[slot]];
+            if(slot==KIT_OFFHAND)inv.setItemInOffHand(item==null?new ItemStack(Material.AIR):item);
+            else inv.setItem(slot,item);
+        }
         var health=Objects.requireNonNull(p.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH));
         health.setBaseValue(40);p.setHealth(health.getValue());
         p.getPersistentDataContainer().set(kitGiven,PersistentDataType.BYTE,(byte)1);
@@ -208,6 +214,232 @@ public final class Arena extends JavaPlugin implements Listener {
         if(skin.matches("[A-Za-z0-9_]{1,32}")&&Bukkit.getPluginManager().isPluginEnabled("SkinsRestorer"))
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(),"skin set "+skin+" "+p.getName());
     }
+    private static final int KIT_OFFHAND=36, KIT_LAYOUT_SIZE=37;
+    private static final String SHOP_NPC="shop", KIT_NPC="kit_editor";
+
+    private ItemStack[] kitItems(){
+        return new ItemStack[]{
+            ench(Material.DIAMOND_SWORD,Enchantment.SHARPNESS,5),tool(Material.DIAMOND_PICKAXE),
+            tool(Material.DIAMOND_AXE),new ItemStack(Material.GOLDEN_APPLE,64),new ItemStack(Material.GOLDEN_APPLE,64),
+            new ItemStack(Material.COBWEB,24),new ItemStack(Material.FLINT_AND_STEEL),new ItemStack(Material.BUCKET,8),
+            new ItemStack(Material.OAK_LOG,64),new ItemStack(Material.COBBLESTONE,64),new ItemStack(Material.ENDER_PEARL),
+            new ItemStack(Material.WATER_BUCKET),new ItemStack(Material.WATER_BUCKET),
+            new ItemStack(Material.WATER_BUCKET),new ItemStack(Material.WATER_BUCKET),
+            kitPotion(8),new ItemStack(Material.TNT,8),new ItemStack(Material.TOTEM_OF_UNDYING)
+        };
+    }
+
+    private int[] kitLayout(Player player,ItemStack[] kit){
+        int[] saved=player.getPersistentDataContainer().get(kitLayoutKey,PersistentDataType.INTEGER_ARRAY);
+        if(saved!=null&&saved.length==KIT_LAYOUT_SIZE){
+            boolean[] seen=new boolean[kit.length];
+            int count=0;
+            for(int index:saved){
+                if(index==-1)continue;
+                if(index<0||index>=kit.length||seen[index])break;
+                seen[index]=true;
+                count++;
+            }
+            if(count==kit.length && Arrays.stream(saved).filter(index->index!=-1).count()==kit.length)return saved;
+        }
+        int[] layout=new int[KIT_LAYOUT_SIZE];
+        Arrays.fill(layout,-1);
+        for(int i=0;i<kit.length-1;i++)layout[i]=i;
+        layout[KIT_OFFHAND]=kit.length-1;
+        return layout;
+    }
+
+    private long coins(Player player){
+        return player.getPersistentDataContainer().getOrDefault(coinKey,PersistentDataType.LONG,0L);
+    }
+
+    private void setupSpawnNpcs(){
+        setupSpawnNpc(SHOP_NPC,-8.5,"Магазин",Villager.Profession.ARMORER,NamedTextColor.GOLD);
+        setupSpawnNpc(KIT_NPC,8.5,"Редактор кита",Villager.Profession.TOOLSMITH,NamedTextColor.AQUA);
+    }
+
+    private void setupSpawnNpc(String kind,double x,String name,Villager.Profession profession,NamedTextColor color){
+        Location spot=new Location(arena,x,274,-2.5,x<0?-75:75,0);
+        arena.getChunkAt(spot);
+        for(Entity entity:arena.getNearbyEntities(spot,3,3,3)){
+            if(entity instanceof Villager npc && kind.equals(npc.getPersistentDataContainer().get(npcKey,PersistentDataType.STRING))){
+                npc.teleport(spot);
+                return;
+            }
+        }
+        arena.spawn(spot,Villager.class,npc->{
+            npc.getPersistentDataContainer().set(npcKey,PersistentDataType.STRING,kind);
+            npc.customName(Component.text(name,color));
+            npc.setCustomNameVisible(true);
+            npc.setProfession(profession);
+            npc.setAI(false);
+            npc.setPersistent(true);
+            npc.setRemoveWhenFarAway(false);
+            npc.setInvulnerable(true);
+            npc.setCollidable(false);
+            npc.setSilent(true);
+        });
+    }
+
+    private boolean openSpawnNpc(Player player,Entity entity){
+        if(!(entity instanceof Villager npc)||npc.getWorld()!=arena)return false;
+        String kind=npc.getPersistentDataContainer().get(npcKey,PersistentDataType.STRING);
+        if(!SHOP_NPC.equals(kind)&&!KIT_NPC.equals(kind))return false;
+        if(!joined.contains(player.getUniqueId())||!safe(player.getLocation()))return true;
+        if(SHOP_NPC.equals(kind))player.openInventory(new ShopMenu(player).getInventory());
+        else player.openInventory(new KitMenu(player).getInventory());
+        return true;
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void npcRightClick(PlayerInteractEntityEvent event){
+        if(event.getHand()==EquipmentSlot.HAND&&openSpawnNpc(event.getPlayer(),event.getRightClicked()))
+            event.setCancelled(true);
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST)
+    public void npcLeftClick(EntityDamageByEntityEvent event){
+        if(event.getDamager() instanceof Player player&&openSpawnNpc(player,event.getEntity()))
+            event.setCancelled(true);
+    }
+
+    private ItemStack menuLabel(Material material,String name,String... details){
+        ItemStack icon=new ItemStack(material);
+        var meta=icon.getItemMeta();
+        meta.displayName(Component.text(name,NamedTextColor.GOLD));
+        meta.lore(Arrays.stream(details).map(line->(Component)Component.text(line,NamedTextColor.GRAY)).toList());
+        icon.setItemMeta(meta);
+        return icon;
+    }
+
+    private record Offer(Material material,int count,int cost,boolean armor) {
+        ItemStack item(){return armor?ench(material,Enchantment.PROTECTION,3):new ItemStack(material,count);}
+    }
+
+    private final class ShopMenu implements InventoryHolder {
+        private final Inventory inventory;
+        private final Map<Integer,Offer> offers=Map.of(
+            10,new Offer(Material.DIAMOND_HELMET,1,10,true),
+            12,new Offer(Material.DIAMOND_CHESTPLATE,1,10,true),
+            14,new Offer(Material.DIAMOND_LEGGINGS,1,10,true),
+            16,new Offer(Material.DIAMOND_BOOTS,1,10,true),
+            29,new Offer(Material.ENDER_PEARL,16,100,false),
+            33,new Offer(Material.WIND_CHARGE,64,200,false));
+
+        private ShopMenu(Player player){
+            inventory=Bukkit.createInventory(this,45,Component.text("Магазин FFA КБ"));
+            for(var entry:offers.entrySet()){
+                Offer offer=entry.getValue();
+                ItemStack icon=offer.item();
+                var meta=icon.getItemMeta();
+                meta.lore(List.of(Component.text("Цена: "+offer.cost()+" монет",NamedTextColor.GOLD)));
+                icon.setItemMeta(meta);
+                inventory.setItem(entry.getKey(),icon);
+            }
+            updateBalance(player);
+        }
+
+        @Override public Inventory getInventory(){return inventory;}
+        private void updateBalance(Player player){
+            inventory.setItem(40,menuLabel(Material.GOLD_INGOT,"Монеты: "+coins(player)));
+        }
+
+        private void click(Player player,int slot){
+            Offer offer=offers.get(slot);
+            if(offer==null)return;
+            long balance=coins(player);
+            if(balance<offer.cost()){
+                player.sendMessage(Component.text("Не хватает монет.",NamedTextColor.RED));
+                return;
+            }
+            int free=player.getInventory().firstEmpty();
+            if(free<0){
+                player.sendMessage(Component.text("Освободи слот в инвентаре.",NamedTextColor.RED));
+                return;
+            }
+            player.getInventory().setItem(free,offer.item());
+            player.getPersistentDataContainer().set(coinKey,PersistentDataType.LONG,balance-offer.cost());
+            updateBalance(player);
+            player.sendMessage(Component.text("Куплено за "+offer.cost()+" монет.",NamedTextColor.GREEN));
+        }
+    }
+
+    private final class KitMenu implements InventoryHolder {
+        private final Inventory inventory;
+        private final ItemStack[] items;
+        private final int[] layout;
+        private int selected=-1;
+
+        private KitMenu(Player player){
+            items=kitItems();
+            layout=kitLayout(player,items);
+            inventory=Bukkit.createInventory(this,45,Component.text("Редактор кита"));
+            render();
+        }
+
+        @Override public Inventory getInventory(){return inventory;}
+
+        private int targetSlot(int guiSlot){
+            if(guiSlot>=0&&guiSlot<27)return guiSlot+9;
+            if(guiSlot>=27&&guiSlot<36)return guiSlot-27;
+            return guiSlot==40?KIT_OFFHAND:-1;
+        }
+
+        private void render(){
+            for(int slot=0;slot<inventory.getSize();slot++){
+                int target=targetSlot(slot);
+                if(target==-1)continue;
+                int index=layout[target];
+                ItemStack icon=index==-1?null:items[index].clone();
+                if(icon==null&&target==KIT_OFFHAND)icon=menuLabel(Material.SHIELD,"Вторая рука");
+                if(icon!=null&&target==selected){
+                    var meta=icon.getItemMeta();
+                    meta.setEnchantmentGlintOverride(true);
+                    icon.setItemMeta(meta);
+                }
+                inventory.setItem(slot,icon);
+            }
+            inventory.setItem(36,menuLabel(Material.PAPER,"Раскладка кита",
+                    "Сначала нажми на предмет, потом на нужный слот.",
+                    "Четвёртый ряд — хотбар. Центральный нижний слот — вторая рука."));
+            inventory.setItem(44,menuLabel(Material.LIME_DYE,"Сохранено автоматически"));
+        }
+
+        private void click(Player player,int guiSlot){
+            int target=targetSlot(guiSlot);
+            if(target==-1)return;
+            if(selected==-1){
+                if(layout[target]!=-1)selected=target;
+            }else{
+                int index=layout[selected];
+                layout[selected]=layout[target];
+                layout[target]=index;
+                selected=-1;
+                player.getPersistentDataContainer().set(kitLayoutKey,PersistentDataType.INTEGER_ARRAY,layout.clone());
+            }
+            render();
+        }
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST)
+    public void spawnMenuClick(InventoryClickEvent event){
+        InventoryHolder holder=event.getView().getTopInventory().getHolder();
+        if(!(holder instanceof ShopMenu)&&!(holder instanceof KitMenu))return;
+        event.setCancelled(true);
+        if(!(event.getWhoClicked() instanceof Player player) || !joined.contains(player.getUniqueId())
+                || !safe(player.getLocation()) || event.getClickedInventory()!=event.getView().getTopInventory()
+                || event.getClick()!=org.bukkit.event.inventory.ClickType.LEFT
+                    && event.getClick()!=org.bukkit.event.inventory.ClickType.RIGHT)return;
+        if(holder instanceof ShopMenu shop)shop.click(player,event.getRawSlot());
+        else if(holder instanceof KitMenu editor)editor.click(player,event.getRawSlot());
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST)
+    public void spawnMenuDrag(InventoryDragEvent event){
+        InventoryHolder holder=event.getView().getTopInventory().getHolder();
+        if(holder instanceof ShopMenu||holder instanceof KitMenu)event.setCancelled(true);
+    }
+
     private static final List<PotionEffectType> KIT_EFFECTS=List.of(PotionEffectType.STRENGTH,PotionEffectType.SPEED);
 
     private ItemStack kitPotion(int amount) {
@@ -284,6 +516,11 @@ public final class Arena extends JavaPlugin implements Listener {
     private static ItemStack tool(Material m){ItemStack i=ench(m,Enchantment.EFFICIENCY,4);i.addEnchantment(Enchantment.UNBREAKING,3);return i;}
     @EventHandler public void death(PlayerDeathEvent e){
         if(e.getEntity().getWorld()==arena){
+            Player killer=e.getEntity().getKiller();
+            if(killer!=null && killer!=e.getEntity() && joined.contains(killer.getUniqueId())){
+                killer.getPersistentDataContainer().set(coinKey,PersistentDataType.LONG,coins(killer)+20);
+                killer.sendMessage(Component.text("+20 монет за убийство",NamedTextColor.GOLD));
+            }
             e.getEntity().getPersistentDataContainer().remove(kitBuffKey);
             e.setKeepInventory(false);e.getDrops().clear();
         }
@@ -444,13 +681,13 @@ public final class Arena extends JavaPlugin implements Listener {
                 objective.numberFormat(NumberFormat.blank());
                 var previous=player.getScoreboard();
                 player.setScoreboard(board);
-                return new Sidebar(previous,board,objective,new String[5]);
+                return new Sidebar(previous,board,objective,new String[6]);
             });
             int kills=player.getStatistic(Statistic.PLAYER_KILLS);
             int deaths=player.getStatistic(Statistic.DEATHS);
             String kd=String.format(Locale.ROOT,"%.2f",kills/(double)Math.max(1,deaths));
             String[] lines={"Ник: "+player.getName(),"Пинг: "+player.getPing()+" мс",
-                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd};
+                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd,"Монеты: "+coins(player)};
             for(int i=0;i<lines.length;i++){
                 if(lines[i].equals(hud.lines[i]))continue;
                 hud.lines[i]=lines[i];
