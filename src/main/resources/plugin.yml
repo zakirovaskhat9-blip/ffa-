@@ -5,6 +5,9 @@ api-version: '1.21.4'
 depend: [AuthMe]
 softdepend: [SkinsRestorer]
 commands:
+  spawn:
+    description: Return to the FFA spawn island
+    usage: /spawn
   ffareset:
     description: Restore the arena
     permission: ffa.reset
