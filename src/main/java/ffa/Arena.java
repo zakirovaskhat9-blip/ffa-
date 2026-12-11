@@ -36,9 +36,64 @@ public final class Arena extends JavaPlugin implements Listener {
     private boolean lifted, loadingChunks;
     private Path journal;
 
+    private record RequiredPack(UUID id, String url, byte[] hash) {}
+    private final Map<UUID, Set<UUID>> loadedPacks = new HashMap<>();
+    private List<RequiredPack> requiredPacks = List.of();
+
+    private List<RequiredPack> readRequiredPacks() {
+        List<RequiredPack> packs = new ArrayList<>();
+        Set<UUID> ids = new HashSet<>();
+        for (var entry : getConfig().getMapList("required-resource-packs")) {
+            String url = Objects.toString(entry.get("url"), "").trim();
+            String sha = Objects.toString(entry.get("sha1"), "").trim();
+            var uri = java.net.URI.create(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost()==null || uri.getUserInfo()!=null
+                    || !sha.matches("[a-fA-F0-9]{40}")) {
+                throw new IllegalArgumentException("Required pack needs a direct HTTPS ZIP URL and a 40-character SHA-1");
+            }
+            byte[] hash = HexFormat.of().parseHex(sha);
+            UUID id = UUID.nameUUIDFromBytes(hash);
+            if (!ids.add(id)) throw new IllegalArgumentException("Duplicate required resource pack");
+            packs.add(new RequiredPack(id, uri.toASCIIString(), hash));
+        }
+        return List.copyOf(packs);
+    }
+
+    private void requestPacks(Player player) {
+        if (requiredPacks.isEmpty()) return;
+        UUID playerId = player.getUniqueId();
+        Set<UUID> loaded = new HashSet<>();
+        loadedPacks.put(playerId, loaded);
+        for (RequiredPack pack : requiredPacks) {
+            player.addResourcePack(pack.id(), pack.url(), pack.hash(), "Для FFA КБ нужны ресурс-паки сервера.", true);
+        }
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            if (player.isOnline() && loadedPacks.get(playerId)==loaded && loaded.size()!=requiredPacks.size()) {
+                player.kickPlayer("Ресурс-паки FFA КБ не загрузились. Переподключись и разреши их загрузку.");
+            }
+        }, 2400L);
+    }
+
+    @EventHandler public void packStatus(PlayerResourcePackStatusEvent event) {
+        Set<UUID> loaded = loadedPacks.get(event.getPlayer().getUniqueId());
+        if (loaded==null || requiredPacks.stream().noneMatch(pack -> pack.id().equals(event.getID()))) return;
+        switch (event.getStatus()) {
+            case SUCCESSFULLY_LOADED -> loaded.add(event.getID());
+            case ACCEPTED, DOWNLOADED -> { }
+            default -> event.getPlayer().kickPlayer("Для входа в FFA КБ нужно принять и загрузить ресурс-паки сервера.");
+        }
+    }
+
+    @EventHandler(ignoreCancelled=true) public void waitForPacks(PlayerMoveEvent event) {
+        if (!requiredPacks.isEmpty() && !joined.contains(event.getPlayer().getUniqueId())
+                && event.hasChangedPosition()) event.setCancelled(true);
+    }
+
+
     @Override public void onEnable() {
         saveDefaultConfig();
         try {
+            requiredPacks = readRequiredPacks();
             Class<?> api=Class.forName("fr.xephi.authme.api.v3.AuthMeApi");
             auth=api.getMethod("isAuthenticated",Player.class);
             authApi=Objects.requireNonNull(api.getMethod("getInstance").invoke(null));
@@ -78,6 +133,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private void admit(){
         for(Player p:Bukkit.getOnlinePlayers()){
             if(joined.contains(p.getUniqueId())||!authenticated(p))continue;
+            if (!requiredPacks.isEmpty() && loadedPacks.getOrDefault(p.getUniqueId(), Set.of()).size()!=requiredPacks.size()) continue;
             joined.add(p.getUniqueId());
             p.teleport(spawn());
             p.setGameMode(GameMode.SURVIVAL);
@@ -87,9 +143,11 @@ public final class Arena extends JavaPlugin implements Listener {
         }
     }
     @EventHandler public void join(PlayerJoinEvent e){
+        requestPacks(e.getPlayer());
         e.getPlayer().sendMessage("���� �室: /reg <��஫�>. ��� ��ॣ����஢��: /login <��஫�>.");
     }
     @EventHandler public void quit(PlayerQuitEvent e){
+        loadedPacks.remove(e.getPlayer().getUniqueId());
         joined.remove(e.getPlayer().getUniqueId());firstFall.remove(e.getPlayer().getUniqueId());
     }
     private void giveKit(Player p){
