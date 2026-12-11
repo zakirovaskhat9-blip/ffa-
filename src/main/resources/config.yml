@@ -1,3 +1,6 @@
 reset-interval-minutes: 20
 potion-seconds: 90
 skin-name: ""
+
+# Add one url/sha1 entry for each required resource pack.
+required-resource-packs: []
