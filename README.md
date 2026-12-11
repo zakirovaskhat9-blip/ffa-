@@ -13,3 +13,9 @@
 
 ����� �몫��� ����஢���� ���짮��⥫�᪨� ������ �१ commands.log: false � spigot.yml ��। ����⨥� �ࢥ�. ��� �ᨫ����� ����� AuthMe ᬮ��� ��ࠬ���� PacketEvents � ���㬥��樨 ��襩 ᡮન.
 
+
+## Голосовой чат
+
+В артефакт сборки добавляется Simple Voice Chat 2.6.27 для Paper. Скопируйте JAR в `plugins/` и перезапустите сервер. Выделите в панели хостинга UDP-порт для голоса. Стандартный порт — 24454/UDP. Если хостинг выделил другой порт, укажите его в `plugins/voicechat/voicechat-server.properties` в параметре `port` и перезапустите сервер. Для голосового чата каждый игрок устанавливает клиентский мод Simple Voice Chat под свою версию Minecraft. Обычный вход на сервер доступен и без мода. Проверить подключение можно командой `/voicechat test <ник>` после настройки UDP.
+
+[Плагин для Paper](https://modrinth.com/plugin/simple-voice-chat/version/3Br8wxJY) · [Клиентский мод](https://modrinth.com/mod/simple-voice-chat)
