@@ -120,6 +120,7 @@ public final class Arena extends JavaPlugin implements Listener {
         kitGiven=new NamespacedKey(this,"kit_given");
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
+        Bukkit.getScheduler().runTaskTimer(this,this::checkFirstLandings,1L,1L);
         Bukkit.getScheduler().runTaskTimer(this,this::flush,100L,100L);
         long period=Math.max(2,getConfig().getInt("reset-interval-minutes",20))*1200L;
         Bukkit.getScheduler().runTaskTimer(this,this::startReset,period,period);
@@ -137,8 +138,7 @@ public final class Arena extends JavaPlugin implements Listener {
             joined.add(p.getUniqueId());
             p.teleport(spawn());
             p.setGameMode(GameMode.SURVIVAL);
-            firstFall.add(p.getUniqueId());
-            p.removePotionEffect(PotionEffectType.SLOW_FALLING);
+            armFirstFall(p);
             if(!p.getPersistentDataContainer().has(kitGiven,PersistentDataType.BYTE))giveKit(p);
         }
     }
@@ -189,14 +189,15 @@ public final class Arena extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTask(this,()->{
             Player p=e.getPlayer();
             if(p.isOnline()&&authenticated(p)){
-                firstFall.add(p.getUniqueId()); p.removePotionEffect(PotionEffectType.SLOW_FALLING);giveKit(p);
+                armFirstFall(p);
+                giveKit(p);
             }
         });
     }
     private boolean safe(Location l){
         return l.getWorld()==arena && l.getY()>=259&&Math.abs(l.getX())<=31&&Math.abs(l.getZ())<=25;
     }
-    @EventHandler public void damage(EntityDamageEvent e){
+    @EventHandler(priority = EventPriority.HIGHEST) public void damage(EntityDamageEvent e){
         if(!(e.getEntity() instanceof Player p)||p.getWorld()!=arena)return;
         if(!joined.contains(p.getUniqueId())||safe(p.getLocation())){e.setCancelled(true);return;}
         if(e instanceof EntityDamageByEntityEvent attack){
@@ -206,12 +207,35 @@ public final class Arena extends JavaPlugin implements Listener {
         }
         if(e.getCause()==EntityDamageEvent.DamageCause.FALL&&firstFall.remove(p.getUniqueId()))e.setCancelled(true);
     }
-    @EventHandler public void landing(PlayerMoveEvent e){
-        Player p=e.getPlayer();
-        if(p.getWorld()!=arena||safe(p.getLocation())||!firstFall.contains(p.getUniqueId()))return;
-        if(p.isInWater()||p.isOnGround()&&p.getFallDistance()<=0)
-            Bukkit.getScheduler().runTask(this,()->{if(!safe(p.getLocation())&&(p.isOnGround()||p.isInWater()))firstFall.remove(p.getUniqueId());});
+    private void armFirstFall(Player player) {
+        firstFall.add(player.getUniqueId());
+        player.setFallDistance(0);
+        player.removePotionEffect(PotionEffectType.SLOW_FALLING);
     }
+
+    private void checkFirstLandings() {
+        for (Iterator<UUID> it = firstFall.iterator(); it.hasNext();) {
+            Player player = Bukkit.getPlayer(it.next());
+            if (player == null || player.getWorld() != arena || player.isDead()) {
+                it.remove();
+                continue;
+            }
+            if (safe(player.getLocation())) continue;
+            if (player.isInWater()) {
+                it.remove();
+                continue;
+            }
+            // Let the damage event consume the protection for a damaging landing.
+            // A harmless landing consumes it only once the server resets fall distance.
+            if (player.getFallDistance() > 0) continue;
+            var box = player.getBoundingBox();
+            var feet = new org.bukkit.util.BoundingBox(
+                box.getMinX()+0.02, box.getMinY()-0.04, box.getMinZ()+0.02,
+                box.getMaxX()-0.02, box.getMinY(), box.getMaxZ()-0.02);
+            if (arena.hasCollisionsIn(feet)) it.remove();
+        }
+    }
+
     @EventHandler(ignoreCancelled=true) public void interact(PlayerInteractEvent e){
         if(!safe(e.getPlayer().getLocation()))return;
         if(e.getClickedBlock()==null||e.getClickedBlock().getType()!=Material.ENDER_CHEST)e.setCancelled(true);
@@ -341,7 +365,8 @@ public final class Arena extends JavaPlugin implements Listener {
                 }
             }
         }
-        p.teleport(spawn());firstFall.add(p.getUniqueId());
+        p.teleport(spawn());
+        armFirstFall(p);
     }
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){startReset();return true;}
 }
