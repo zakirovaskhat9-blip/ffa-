@@ -34,6 +34,35 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 'https://hangarcdn.papermc.io/plugins/xEzka1903/ArmorTrimEdit/versions/2.3.0/PAPER/armortrimedit-2.3.0-shaded.jar' -o dist/plugins/ArmorTrimEdit-2.3.0.jar
           unzip -tq dist/plugins/ArmorTrimEdit-2.3.0.jar
           unzip -p dist/plugins/ArmorTrimEdit-2.3.0.jar plugin.yml | grep -i 'armortrimedit'
+          fetch_modrinth_file() {
+            local metadata="$1" file_pattern="$2" output="$3"
+            local entry
+            entry="$(jq -cer --arg re "$file_pattern" 'first(.files[] | select(.filename | test($re; "i")))' <<< "$metadata")"
+            curl --fail --silent --show-error --location --retry 3 "$(jq -er .url <<< "$entry")" -o "$output"
+            printf '%s  %s\n' "$(jq -er .hashes.sha512 <<< "$entry")" "$output" | sha512sum -c -
+            unzip -tq "$output"
+          }
+          authme="$(curl --fail --silent --show-error --retry 3 https://api.modrinth.com/v2/version/atrJDDxJ)"
+          fetch_modrinth_file "$authme" 'Spigot-Legacy[.]jar
+        with:
+          name: ffa-kb-paper-1.21.4
+          path: dist/
+          if-no-files-found: error
+ dist/plugins/AuthMe-6.0.1-Spigot-Legacy.jar
+          curl --fail --silent --show-error --location --retry 3 https://github.com/ViaVersion/ViaVersion/releases/download/5.12.0/ViaVersion-5.12.0.jar -o dist/plugins/ViaVersion-5.12.0.jar
+          unzip -tq dist/plugins/ViaVersion-5.12.0.jar
+          grim="$(curl --fail --silent --show-error --retry 3 --get --data-urlencode 'loaders=["paper"]' --data-urlencode 'game_versions=["1.21.4"]' https://api.modrinth.com/v2/project/grimac/version | jq -cer 'first(.[] | select(.version_type == "release") | select(any(.files[]; .filename | test("bukkit|paper"; "i"))))')"
+          fetch_modrinth_file "$grim" '(bukkit|paper).*[.]jar
+        with:
+          name: ffa-kb-paper-1.21.4
+          path: dist/
+          if-no-files-found: error
+ dist/plugins/GrimAC.jar
+          mkdir -p dist/plugins/ViaVersion
+          printf '%s\n' 'block-versions: ["<1.21.4", ">26.2"]' > dist/plugins/ViaVersion/config.yml
+          for plugin in dist/plugins/*.jar; do
+            unzip -Z1 "$plugin" | grep -Ex '(paper-)?plugin[.]yml' > /dev/null
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ffa-kb-paper-1.21.4
