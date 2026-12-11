@@ -138,7 +138,7 @@ public final class Arena extends JavaPlugin implements Listener {
             joined.add(p.getUniqueId());
             p.teleport(spawn());
             p.setGameMode(GameMode.SURVIVAL);
-            armFirstFall(p);
+            clearFallProtection(p);
             if(!p.getPersistentDataContainer().has(kitGiven,PersistentDataType.BYTE))giveKit(p);
         }
     }
@@ -189,7 +189,7 @@ public final class Arena extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTask(this,()->{
             Player p=e.getPlayer();
             if(p.isOnline()&&authenticated(p)){
-                armFirstFall(p);
+                clearFallProtection(p);
                 giveKit(p);
             }
         });
@@ -207,10 +207,24 @@ public final class Arena extends JavaPlugin implements Listener {
         }
         if(e.getCause()==EntityDamageEvent.DamageCause.FALL&&firstFall.remove(p.getUniqueId()))e.setCancelled(true);
     }
-    private void armFirstFall(Player player) {
-        firstFall.add(player.getUniqueId());
+    private void clearFallProtection(Player player) {
+        firstFall.remove(player.getUniqueId());
         player.setFallDistance(0);
         player.removePotionEffect(PotionEffectType.SLOW_FALLING);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void leaveSpawn(PlayerMoveEvent event) {
+        if (event instanceof PlayerTeleportEvent || !joined.contains(event.getPlayer().getUniqueId())) return;
+        Location to = event.getTo();
+        if (to == null || to.getWorld() != arena || !safe(event.getFrom()) || safe(to)
+                || to.getY() >= event.getFrom().getY()) return;
+        firstFall.add(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void clearProtectionOnTeleport(PlayerTeleportEvent event) {
+        firstFall.remove(event.getPlayer().getUniqueId());
     }
 
     private void checkFirstLandings() {
@@ -366,7 +380,7 @@ public final class Arena extends JavaPlugin implements Listener {
             }
         }
         p.teleport(spawn());
-        armFirstFall(p);
+        clearFallProtection(p);
     }
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){startReset();return true;}
 }
