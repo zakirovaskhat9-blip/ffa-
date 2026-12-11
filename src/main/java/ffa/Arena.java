@@ -21,6 +21,13 @@ import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.*;
+import org.bukkit.scoreboard.Criteria;
+import org.bukkit.scoreboard.DisplaySlot;
+import org.bukkit.scoreboard.Objective;
+import org.bukkit.scoreboard.Scoreboard;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import io.papermc.paper.scoreboard.numbers.NumberFormat;
 
 public final class Arena extends JavaPlugin implements Listener {
     private record Pos(int x,int y,int z) {}
@@ -40,7 +47,10 @@ public final class Arena extends JavaPlugin implements Listener {
     private final ArrayDeque<UUID> relocation=new ArrayDeque<>();
     private int cursor;
     private long resetId;
-    private boolean lifted;
+    private boolean lifted, replacingBlock;
+    private final Map<UUID,Sidebar> sidebars=new HashMap<>();
+    private final Set<UUID> surfaceItems=new LinkedHashSet<>();
+    private record Sidebar(Scoreboard previous, Scoreboard board, Objective objective, String[] lines) {}
     private Path journal;
 
     private record RequiredPack(UUID id, String url, byte[] hash) {}
@@ -132,6 +142,8 @@ public final class Arena extends JavaPlugin implements Listener {
         kitBuffKey=new NamespacedKey(this,"kit_buff");
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
+        Bukkit.getScheduler().runTaskTimer(this,this::refreshSidebars,20L,20L);
+        Bukkit.getScheduler().runTaskTimer(this,this::liftItems,1L,1L);
         Bukkit.getScheduler().runTaskTimer(this,this::checkFirstLandings,1L,1L);
         Bukkit.getScheduler().runTaskTimer(this,this::flush,100L,100L);
         long intervalNanos=java.util.concurrent.TimeUnit.MINUTES.toNanos(
@@ -171,6 +183,7 @@ public final class Arena extends JavaPlugin implements Listener {
         e.getPlayer().sendMessage("Первый вход: /reg <пароль>. Уже зарегистрирован: /login <пароль>.");
     }
     @EventHandler public void quit(PlayerQuitEvent e){
+        removeSidebar(e.getPlayer());
         loadedPacks.remove(e.getPlayer().getUniqueId());
         joined.remove(e.getPlayer().getUniqueId());firstFall.remove(e.getPlayer().getUniqueId());
     }
@@ -417,17 +430,81 @@ public final class Arena extends JavaPlugin implements Listener {
             pending.clear();
         }catch(IOException ex){getLogger().warning("Reset journal: "+ex);}
     }
+    private void refreshSidebars() {
+        for(Player player:Bukkit.getOnlinePlayers()){
+            if(player.getWorld()!=arena || !joined.contains(player.getUniqueId())){
+                removeSidebar(player);
+                continue;
+            }
+            Sidebar hud=sidebars.computeIfAbsent(player.getUniqueId(),id->{
+                var board=Objects.requireNonNull(Bukkit.getScoreboardManager()).getNewScoreboard();
+                var objective=board.registerNewObjective("ltffa_info",Criteria.DUMMY,
+                        Component.text(getConfig().getString("sidebar-name","LTFFA"),NamedTextColor.GOLD));
+                objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+                objective.numberFormat(NumberFormat.blank());
+                var previous=player.getScoreboard();
+                player.setScoreboard(board);
+                return new Sidebar(previous,board,objective,new String[5]);
+            });
+            int kills=player.getStatistic(Statistic.PLAYER_KILLS);
+            int deaths=player.getStatistic(Statistic.DEATHS);
+            String kd=String.format(Locale.ROOT,"%.2f",kills/(double)Math.max(1,deaths));
+            String[] lines={"Ник: "+player.getName(),"Пинг: "+player.getPing()+" мс",
+                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd};
+            for(int i=0;i<lines.length;i++){
+                if(lines[i].equals(hud.lines[i]))continue;
+                hud.lines[i]=lines[i];
+                var score=hud.objective.getScore("line"+i);
+                score.setScore(lines.length-i);
+                score.customName(Component.text(lines[i],i==0?NamedTextColor.AQUA:NamedTextColor.WHITE));
+            }
+        }
+    }
+
+    private void removeSidebar(Player player){
+        Sidebar hud=sidebars.remove(player.getUniqueId());
+        if(hud!=null&&player.getScoreboard()==hud.board)player.setScoreboard(hud.previous);
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void suppressRestoreDrops(ItemSpawnEvent event){
+        if(replacingBlock&&event.getEntity().getWorld()==arena)event.setCancelled(true);
+    }
+
+    private void queueDroppedItems(){
+        for(Item item:arena.getEntitiesByClass(Item.class)){
+            Location l=item.getLocation();
+            if(Math.abs(l.getX())<200&&Math.abs(l.getZ())<200&&l.getY()<246)surfaceItems.add(item.getUniqueId());
+        }
+    }
+
+    private void liftItems(){
+        long deadline=System.nanoTime()+1_500_000L;
+        for(var it=surfaceItems.iterator();it.hasNext()&&System.nanoTime()<deadline;){
+            Entity entity=Bukkit.getEntity(it.next());
+            it.remove();
+            if(!(entity instanceof Item item)||!item.isValid()||item.getWorld()!=arena)continue;
+            Location target=surfaceLocation(item.getLocation());
+            if(target==null)target=surfaceLocation(new Location(arena,117,74,-63));
+            if(target!=null&&item.teleport(target.add(0,0.12,0))){
+                item.setVelocity(new org.bukkit.util.Vector());
+            }
+        }
+    }
+
     private boolean isRestoring(Block block) {
         return work!=null && scheduled.contains(new Pos(block.getX(),block.getY(),block.getZ()));
     }
 
     @Override public void onDisable(){
         flush();
+        for(Player player:Bukkit.getOnlinePlayers())removeSidebar(player);
         for(ChunkPos pos:List.copyOf(pinned.keySet()))unpin(pos);
     }
 
     private void startReset() {
-        if(work!=null || dirty.isEmpty())return;
+        if(work!=null)return;
+        if(dirty.isEmpty()){queueDroppedItems();return;}
         flush();
         work=new ArrayList<>(dirty);
         work.sort(Comparator.comparingInt(Pos::y).reversed()
@@ -531,7 +608,8 @@ public final class Arena extends JavaPlugin implements Listener {
             ChunkPos chunk=chunkOf(p);
             if(failedChunks.contains(chunk)){cursor++;continue;}
             if(!loadPair(chunk))return false;
-            restoreBlock(p);
+            replacingBlock=true;
+            try{restoreBlock(p);}finally{replacingBlock=false;}
             scheduled.remove(p);
             dirty.remove(p);
             cursor++;
@@ -554,6 +632,7 @@ public final class Arena extends JavaPlugin implements Listener {
 
     private void finishReset() {
         int left=scheduled.size();
+        queueDroppedItems();
         scheduled.clear();loading.clear();failedChunks.clear();relocation.clear();
         for(ChunkPos pos:List.copyOf(pinned.keySet()))unpin(pos);
         work=null;
@@ -564,22 +643,28 @@ public final class Arena extends JavaPlugin implements Listener {
         }
         getLogger().info("Arena reset completed; "+left+" blocks deferred.");
     }
-    private void surface(Player p){
-        int x=Math.clamp(p.getLocation().getBlockX(),-199,198), z=Math.clamp(p.getLocation().getBlockZ(),-199,198);
+    private void surface(Player player){
+        Location spot=surfaceLocation(player.getLocation());
+        if(spot==null)spot=spawn();
+        player.teleport(spot);
+        clearFallProtection(player);
+    }
+
+    private Location surfaceLocation(Location from){
+        int x=Math.clamp(from.getBlockX(),-199,198), z=Math.clamp(from.getBlockZ(),-199,198);
         for(int radius=0;radius<=8;radius++)for(int dx=-radius;dx<=radius;dx++)for(int dz=-radius;dz<=radius;dz++){
             if(Math.max(Math.abs(dx),Math.abs(dz))!=radius||Math.abs(x+dx)>=200||Math.abs(z+dz)>=200)continue;
             if(!arena.isChunkLoaded((x+dx)>>4,(z+dz)>>4))continue;
-            for(int y=245;y>48;y--){
+            int highest=Math.min(245,arena.getHighestBlockYAt(x+dx,z+dz,HeightMap.MOTION_BLOCKING));
+            for(int y=highest;y>48;y--){
                 Block ground=arena.getBlockAt(x+dx,y,z+dz);
                 var m=ground.getType();
                 if(!m.isSolid()||m==Material.MAGMA_BLOCK||m==Material.CACTUS||m==Material.POWDER_SNOW)continue;
-                if(ground.getRelative(0,1,0).getType().isAir()&&ground.getRelative(0,2,0).getType().isAir()){
-                    p.teleport(new Location(arena,x+dx+.5,y+1,z+dz+.5,p.getLocation().getYaw(),0));p.setFallDistance(0);firstFall.remove(p.getUniqueId());return;
-                }
+                if(ground.getRelative(0,1,0).getType().isAir()&&ground.getRelative(0,2,0).getType().isAir())
+                    return new Location(arena,x+dx+.5,y+1,z+dz+.5,from.getYaw(),0);
             }
         }
-        p.teleport(spawn());
-        clearFallProtection(p);
+        return null;
     }
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
         if(args.length>0&&args[0].equalsIgnoreCase("status")){
@@ -587,7 +672,7 @@ public final class Arena extends JavaPlugin implements Listener {
             return true;
         }
         if(work!=null)sender.sendMessage("Восстановление уже идёт.");
-        else if(dirty.isEmpty())sender.sendMessage("Отслеживаемых изменений нет.");
+        else if(dirty.isEmpty()){queueDroppedItems();sender.sendMessage("Изменённых блоков нет. Лежащие на арене предметы перенесутся на поверхность.");}
         else startReset();
         return true;
     }
