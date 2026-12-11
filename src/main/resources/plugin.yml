@@ -11,3 +11,10 @@ commands:
 permissions:
   ffa.reset:
     default: op
+  ffa.cosmetics:
+    description: Edit the trim of armor held in hand
+    default: true
+    children:
+      armortrimedit.use: true
+      armortrimedit.apply: true
+      armortrimedit.remove: true
