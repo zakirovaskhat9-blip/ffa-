@@ -300,9 +300,8 @@ public final class Arena extends JavaPlugin implements Listener {
     }
 
     @EventHandler(priority=EventPriority.HIGHEST)
-    public void npcLeftClick(EntityDamageByEntityEvent event){
-        if(event.getDamager() instanceof Player player&&openSpawnNpc(player,event.getEntity()))
-            event.setCancelled(true);
+    public void npcLeftClick(io.papermc.paper.event.player.PrePlayerAttackEntityEvent event){
+        if(openSpawnNpc(event.getPlayer(),event.getAttacked()))event.setCancelled(true);
     }
 
     private ItemStack menuLabel(Material material,String name,String... details){
