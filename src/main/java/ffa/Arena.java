@@ -34,11 +34,12 @@ public final class Arena extends JavaPlugin implements Listener {
     private List<Pos> work;
     private record ChunkPos(int x,int z) {}
     private final Set<Pos> scheduled=new HashSet<>(), journaled=new HashSet<>();
-    private final Set<ChunkPos> loading=new HashSet<>(), failedChunks=new HashSet<>();
+    private final Map<ChunkPos,Long> loading=new HashMap<>();
+    private final Set<ChunkPos> failedChunks=new HashSet<>();
     private final LinkedHashMap<ChunkPos,Boolean> pinned=new LinkedHashMap<>(16,0.75f,true);
     private final ArrayDeque<UUID> relocation=new ArrayDeque<>();
     private int cursor;
-    private long resetDeadline, resetId;
+    private long resetId;
     private boolean lifted;
     private Path journal;
 
@@ -435,7 +436,6 @@ public final class Arena extends JavaPlugin implements Listener {
         cursor=0;
         lifted=false;
         resetId++;
-        resetDeadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
         arena.getPlayers().forEach(p->p.sendMessage("Арена обновляется сверху вниз. Строить можно вне участков восстановления."));
         getLogger().info("Arena reset started: "+work.size()+" tracked blocks, "+arena.getPlayers().size()+" players online.");
         new org.bukkit.scheduler.BukkitRunnable(){
@@ -455,13 +455,14 @@ public final class Arena extends JavaPlugin implements Listener {
     private boolean loadPair(ChunkPos pos) {
         if(pinned.get(pos)!=null)return true;
         if(!arena.isChunkLoaded(pos.x,pos.z) || !baseline.isChunkLoaded(pos.x,pos.z)){
-            if(loading.size()<8 && loading.add(pos)){
+            if(loading.size()<8 && !loading.containsKey(pos)){
+                long started=System.nanoTime();
+                loading.put(pos,started);
                 long run=resetId;
                 java.util.concurrent.CompletableFuture.allOf(
                         arena.getChunkAtAsync(pos.x,pos.z),baseline.getChunkAtAsync(pos.x,pos.z))
                         .whenComplete((ok,error)->Bukkit.getScheduler().runTask(this,()->{
-                            if(work==null||run!=resetId)return;
-                            loading.remove(pos);
+                            if(work==null||run!=resetId||!loading.remove(pos,started))return;
                             if(error!=null){
                                 failedChunks.add(pos);
                                 getLogger().warning("Could not load arena chunk "+pos+": "+error);
@@ -504,7 +505,12 @@ public final class Arena extends JavaPlugin implements Listener {
 
     private boolean resetTick() {
         long now=System.nanoTime();
-        if(now-resetDeadline>=0){finishReset();return true;}
+        loading.entrySet().removeIf(entry->{
+            if(now-entry.getValue()<java.util.concurrent.TimeUnit.SECONDS.toNanos(10))return false;
+            failedChunks.add(entry.getKey());
+            getLogger().warning("Timed out loading arena chunk "+entry.getKey()+"; retrying next reset.");
+            return true;
+        });
         if(!relocation.isEmpty()){
             for(int count=0;count<4&&!relocation.isEmpty();count++){
                 Player player=Bukkit.getPlayer(relocation.removeFirst());
@@ -512,7 +518,9 @@ public final class Arena extends JavaPlugin implements Listener {
             }
             return false;
         }
-        long until=now+2_500_000L;
+        double averageMs=Bukkit.getAverageTickTime();
+        long budget=averageMs>=45?750_000L:averageMs>=35?1_500_000L:3_000_000L;
+        long until=now+budget;
         for(int i=cursor;i<Math.min(work.size(),cursor+256)&&loading.size()<8&&System.nanoTime()<until;i++){
             ChunkPos pos=chunkOf(work.get(i));
             if(!failedChunks.contains(pos)&&(pinned.size()<48||i==cursor))loadPair(pos);
