@@ -5,6 +5,9 @@ api-version: '1.21.4'
 depend: [AuthMe]
 softdepend: [SkinsRestorer]
 commands:
+  rank:
+    description: Назначить ранг или вернуть расчёт по К/Д
+    usage: /rank <ник> <strong|prime|monster|jrmod|mod|creator|auto>
   spawn:
     description: Return to the FFA spawn island
     usage: /spawn

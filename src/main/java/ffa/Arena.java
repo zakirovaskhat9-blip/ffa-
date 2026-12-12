@@ -36,6 +36,7 @@ import io.papermc.paper.scoreboard.numbers.NumberFormat;
 public final class Arena extends JavaPlugin implements Listener {
     private record Pos(int x,int y,int z) {}
     private World arena, baseline;
+    private Ranks ranks;
     private Method auth;
     private Object authApi;
     private NamespacedKey kitGiven, kitPotionKey, kitBuffKey, coinKey, kitLayoutKey, npcKey, droppedAtKey;
@@ -152,6 +153,7 @@ public final class Arena extends JavaPlugin implements Listener {
         kitLayoutKey=new NamespacedKey(this,"kit_layout");
         npcKey=new NamespacedKey(this,"spawn_npc");
         droppedAtKey=new NamespacedKey(this,"dropped_at");
+        ranks = new Ranks(this, player -> joined.contains(player.getUniqueId()) && authenticated(player));
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTask(this,this::setupSpawnNpcs);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
@@ -798,7 +800,13 @@ public final class Arena extends JavaPlugin implements Listener {
         }catch(IOException ex){getLogger().warning("Reset journal: "+ex);}
     }
     private void refreshSidebars() {
-        for(Player player:Bukkit.getOnlinePlayers())refreshSidebar(player);
+        Map<UUID, Scoreboard> boards = new HashMap<>();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            refreshSidebar(player);
+            Sidebar hud = sidebars.get(player.getUniqueId());
+            if (hud != null) boards.put(player.getUniqueId(), hud.board());
+        }
+        ranks.refresh(boards);
     }
 
     private void refreshSidebar(Player player){
