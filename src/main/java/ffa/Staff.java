@@ -24,7 +24,7 @@ final class Staff implements Listener, CommandExecutor {
     private final Set<UUID> flying = new HashSet<>();
     private final Map<UUID, Check> checks = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> inspecting = new HashMap<>();
-    private record Check(UUID reviewer, long started) {}
+    private record Check(UUID reviewer) {}
 
     Staff(Arena plugin, Ranks ranks) {
         this.plugin = plugin;
@@ -154,7 +154,7 @@ final class Staff implements Listener, CommandExecutor {
 
     private void startCheck(Player player, Player reviewer) {
         UUID id = player.getUniqueId();
-        Check check = new Check(reviewer.getUniqueId(), System.nanoTime());
+        Check check = new Check(reviewer.getUniqueId());
         checks.put(id, check);
         player.leaveVehicle();
         player.closeInventory();
@@ -195,8 +195,18 @@ final class Staff implements Listener, CommandExecutor {
     @EventHandler public void interact(PlayerInteractEvent e) {
         if (checks.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
     }
-    @EventHandler public void command(PlayerCommandPreprocessEvent e) {
-        if (checks.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void command(PlayerCommandPreprocessEvent event) {
+        Player player = event.getPlayer();
+        if (checks.containsKey(player.getUniqueId())) {
+            event.setCancelled(true);
+            return;
+        }
+        String message = event.getMessage();
+        String label = message.substring(1).split(" ", 2)[0].toLowerCase(Locale.ROOT);
+        if (label.equals("ban") || label.equals("kick") || label.equals("tp")) {
+            event.setMessage("/ffa-kb:" + message.substring(1));
+        }
     }
     @EventHandler public void damage(EntityDamageEvent e) {
         UUID id = e.getEntity().getUniqueId();
@@ -269,7 +279,10 @@ final class Staff implements Listener, CommandExecutor {
             sender.sendMessage("Баланс " + target.getName() + " — " + plugin.coins(target));
             return true;
         }
-        if (action.equals("tp")) return actor.teleport(target);
+        if (action.equals("tp")) {
+            if (!actor.teleport(target)) actor.sendMessage("Телепортация отменена.");
+            return true;
+        }
         if (action.equals("invsee")) {
             if (actor.equals(target)) return false;
             if (actor.openInventory(target.getInventory()) != null) inspecting.put(actor.getUniqueId(), id);

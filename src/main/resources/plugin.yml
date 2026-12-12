@@ -6,6 +6,7 @@ depend: [AuthMe]
 softdepend: [SkinsRestorer]
 commands:
   rank:
+    aliases: [donate]
     description: Назначить ранг или вернуть расчёт по К/Д
     usage: /rank <ник> <strong|prime|monster|media|jrmod|mod|creator|auto>
   gm:

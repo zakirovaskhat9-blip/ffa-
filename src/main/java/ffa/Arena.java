@@ -745,9 +745,10 @@ public final class Arena extends JavaPlugin implements Listener {
     }
     private void change(Player p,Block b,Cancellable e){
         if(b.getWorld()!=arena)return;
-        if(staff.creator(p) && safe(b.getLocation()))return;
-        if(isRestoring(b)||!staff.creator(p) && (b.getType()==Material.BEDROCK||safe(b.getLocation())||safe(p.getLocation())
-            ||!joined.contains(p.getUniqueId())))e.setCancelled(true);
+        boolean creator = staff.creator(p);
+        if (creator && safe(b.getLocation())) return;
+        if (isRestoring(b) || (!creator && (b.getType() == Material.BEDROCK || safe(b.getLocation())
+                || safe(p.getLocation()) || !joined.contains(p.getUniqueId())))) e.setCancelled(true);
         else {
             record(b);
             for(var face:List.of(BlockFace.NORTH,BlockFace.SOUTH,BlockFace.EAST,BlockFace.WEST,BlockFace.UP,BlockFace.DOWN)){
