@@ -16,6 +16,7 @@ import org.bukkit.event.block.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
@@ -29,6 +30,7 @@ import org.bukkit.scoreboard.Objective;
 import org.bukkit.scoreboard.Scoreboard;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import io.papermc.paper.scoreboard.numbers.NumberFormat;
 
 public final class Arena extends JavaPlugin implements Listener {
@@ -54,7 +56,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private boolean lifted, replacingBlock;
     private final Map<UUID,Sidebar> sidebars=new HashMap<>();
     private final Set<UUID> surfaceItems=new LinkedHashSet<>();
-    private record Sidebar(Scoreboard previous, Scoreboard board, Objective objective, String[] lines) {}
+    private record Sidebar(Scoreboard previous, Scoreboard board, Objective objective, Component[] lines) {}
     private Path journal;
 
     private record RequiredPack(UUID id, String url, byte[] hash) {}
@@ -206,6 +208,7 @@ public final class Arena extends JavaPlugin implements Listener {
     }
     @EventHandler(priority=EventPriority.LOWEST) public void quit(PlayerQuitEvent e){
         Player player=e.getPlayer();
+        clearKitCursor(player.getOpenInventory());
         try {
             if(player.getWorld()==arena && combatSeconds(player)>0 && !Bukkit.isStopping() && !player.isDead()){
                 player.setHealth(0);
@@ -220,7 +223,7 @@ public final class Arena extends JavaPlugin implements Listener {
     }
 
     private final Map<UUID,Long> combatUntil=new HashMap<>();
-    private static final long COMBAT_DURATION=java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    private static final long COMBAT_DURATION=java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
 
     private int combatSeconds(Player player) {
         UUID id=player.getUniqueId();
@@ -233,7 +236,7 @@ public final class Arena extends JavaPlugin implements Listener {
 
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void startCombat(EntityDamageByEntityEvent event){
-        if(!(event.getEntity() instanceof Player victim)||event.getFinalDamage()<=0)return;
+        if(!(event.getEntity() instanceof Player victim))return;
         Entity source=event.getDamager();
         if(source instanceof Projectile projectile&&projectile.getShooter() instanceof Player shooter)source=shooter;
         if(!(source instanceof Player attacker)||attacker.equals(victim))return;
@@ -242,6 +245,8 @@ public final class Arena extends JavaPlugin implements Listener {
         long end=System.nanoTime()+COMBAT_DURATION;
         combatUntil.put(attacker.getUniqueId(),end);
         combatUntil.put(victim.getUniqueId(),end);
+        refreshSidebar(attacker);
+        refreshSidebar(victim);
     }
 
     private boolean blockCombatReturn(Player player){
@@ -430,7 +435,8 @@ public final class Arena extends JavaPlugin implements Listener {
         private final Inventory inventory;
         private final ItemStack[] items;
         private final int[] layout;
-        private int selected=-1;
+        // The carried item's reserved slot lets us restore it on close without losing a stack.
+        private int cursorSlot=-1;
 
         private KitMenu(Player player){
             items=kitItems();
@@ -451,26 +457,18 @@ public final class Arena extends JavaPlugin implements Listener {
             for(int slot=0;slot<inventory.getSize();slot++){
                 int target=targetSlot(slot);
                 if(target==-1)continue;
-                int index=layout[target];
+                int index=target==cursorSlot?-1:layout[target];
                 ItemStack icon=index==-1?null:items[index].clone();
                 if(icon==null&&target==KIT_OFFHAND)icon=menuLabel(Material.SHIELD,"Вторая рука");
-                if(icon!=null&&target==selected){
-                    var meta=icon.getItemMeta();
-                    meta.setEnchantmentGlintOverride(true);
-                    var lore=meta.lore()==null?new ArrayList<Component>():new ArrayList<>(meta.lore());
-                    lore.add(Component.text("Выбран. Нажми на нужный слот.",NamedTextColor.YELLOW));
-                    meta.lore(lore);
-                    icon.setItemMeta(meta);
-                }
                 inventory.setItem(slot,icon);
             }
             inventory.setItem(0,ench(Material.DIAMOND_HELMET,Enchantment.PROTECTION,3));
             inventory.setItem(1,ench(Material.DIAMOND_CHESTPLATE,Enchantment.PROTECTION,3));
             inventory.setItem(2,ench(Material.DIAMOND_LEGGINGS,Enchantment.PROTECTION,3));
             inventory.setItem(3,ench(Material.DIAMOND_BOOTS,Enchantment.PROTECTION,3));
-            inventory.setItem(49,menuLabel(Material.PAPER,"Копия инвентаря",
-                    "Выбери предмет, затем кликни по нужному слоту.",
-                    "Четвёртый ряд после брони — хотбар. Щит сверху — вторая рука."));
+            inventory.setItem(49,menuLabel(Material.PAPER,"Раскладка кита",
+                    "Возьми стопку на курсор и положи в нужную ячейку.",
+                    "Щит сверху — вторая рука. Нижний ряд предметов — хотбар."));
             inventory.setItem(53,menuLabel(Material.LIME_DYE,"Перестановки сохраняются сразу"));
         }
 
@@ -478,19 +476,45 @@ public final class Arena extends JavaPlugin implements Listener {
             int index=layout[from];
             layout[from]=layout[to];
             layout[to]=index;
-            selected=-1;
             player.getPersistentDataContainer().set(kitLayoutKey,PersistentDataType.INTEGER_ARRAY,layout.clone());
         }
 
-        private void click(Player player,int guiSlot,int hotbar){
+        private void putDown(InventoryView view){
+            cursorSlot=-1;
+            view.setCursor(null);
+        }
+
+        private void place(Player player,InventoryView view,int target){
+            if(target==cursorSlot){
+                putDown(view);
+            }else{
+                swap(player,cursorSlot,target);
+                int displaced=layout[cursorSlot];
+                if(displaced==-1)putDown(view);
+                else view.setCursor(items[displaced].clone());
+            }
+            render();
+        }
+
+        private void click(Player player,InventoryView view,int guiSlot,int hotbar){
+            ItemStack cursor=view.getCursor();
             int target=targetSlot(guiSlot);
             if(target==-1)return;
-            if(hotbar>=0&&hotbar<9)swap(player,target,hotbar);
-            else if(selected==-1){
-                if(layout[target]!=-1)selected=target;
-            }else if(target==selected) selected=-1;
-            else swap(player,selected,target);
-            render();
+            if(hotbar>=0&&hotbar<9){
+                if(cursorSlot!=-1)return;
+                swap(player,target,hotbar);
+                render();
+            }else if(cursorSlot!=-1){
+                place(player,view,target);
+            }else if(layout[target]!=-1&&(cursor==null||cursor.getType().isAir())){
+                cursorSlot=target;
+                view.setCursor(items[layout[target]].clone());
+                render();
+            }
+        }
+
+        private void clearCursor(InventoryView view){
+            if(cursorSlot!=-1)putDown(view);
         }
     }
 
@@ -507,15 +531,41 @@ public final class Arena extends JavaPlugin implements Listener {
         boolean pointer=click==org.bukkit.event.inventory.ClickType.LEFT||click==org.bukkit.event.inventory.ClickType.RIGHT;
         if(holder instanceof ShopMenu shop && pointer)shop.click(player,slot);
         else if(holder instanceof KitMenu editor){
-            if(pointer)editor.click(player,slot,-1);
-            else if(click==org.bukkit.event.inventory.ClickType.NUMBER_KEY)editor.click(player,slot,event.getHotbarButton());
+            if(pointer)editor.click(player,event.getView(),slot,-1);
+            else if(click==org.bukkit.event.inventory.ClickType.NUMBER_KEY)
+                editor.click(player,event.getView(),slot,event.getHotbarButton());
         }
     }
 
     @EventHandler(priority=EventPriority.HIGHEST)
     public void spawnMenuDrag(InventoryDragEvent event){
-        InventoryHolder holder=event.getView().getTopInventory().getHolder();
-        if(holder instanceof ShopMenu||holder instanceof KitMenu)event.setCancelled(true);
+        InventoryView view=event.getView();
+        InventoryHolder holder=view.getTopInventory().getHolder();
+        if(holder instanceof ShopMenu)event.setCancelled(true);
+        if(!(holder instanceof KitMenu editor))return;
+        event.setCancelled(true);
+        if(!(event.getWhoClicked() instanceof Player player)||editor.cursorSlot==-1||event.getRawSlots().size()!=1)return;
+        int target=editor.targetSlot(event.getRawSlots().iterator().next());
+        if(target==-1)return;
+        int source=editor.cursorSlot;
+        ItemStack cursor=event.getOldCursor();
+        // The drag handler restores the old cursor after cancellation, so place it on the next tick.
+        Bukkit.getScheduler().runTask(this,()->{
+            if(player.isOnline()&&player.getOpenInventory().getTopInventory()==editor.inventory
+                    && joined.contains(player.getUniqueId())&&safe(player.getLocation())
+                    && editor.cursorSlot==source&&cursor.equals(view.getCursor())){
+                editor.place(player,view,target);
+            }
+        });
+    }
+
+    @EventHandler
+    public void kitMenuClose(InventoryCloseEvent event){
+        clearKitCursor(event.getView());
+    }
+
+    private void clearKitCursor(InventoryView view){
+        if(view.getTopInventory().getHolder() instanceof KitMenu editor)editor.clearCursor(view);
     }
 
     private static final List<PotionEffectType> KIT_EFFECTS=List.of(PotionEffectType.STRENGTH,PotionEffectType.SPEED);
@@ -593,6 +643,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private static ItemStack ench(Material m,Enchantment e,int level){ItemStack i=new ItemStack(m);i.addEnchantment(e,level);return i;}
     private static ItemStack tool(Material m){ItemStack i=ench(m,Enchantment.EFFICIENCY,4);i.addEnchantment(Enchantment.UNBREAKING,3);return i;}
     @EventHandler public void death(PlayerDeathEvent e){
+        clearKitCursor(e.getEntity().getOpenInventory());
         if(e.getEntity().getWorld()==arena){
             combatUntil.remove(e.getEntity().getUniqueId());
             Player killer=e.getEntity().getKiller();
@@ -747,35 +798,56 @@ public final class Arena extends JavaPlugin implements Listener {
         }catch(IOException ex){getLogger().warning("Reset journal: "+ex);}
     }
     private void refreshSidebars() {
-        for(Player player:Bukkit.getOnlinePlayers()){
-            if(player.getWorld()!=arena || !joined.contains(player.getUniqueId())){
-                removeSidebar(player);
-                continue;
-            }
-            Sidebar hud=sidebars.computeIfAbsent(player.getUniqueId(),id->{
-                var board=Objects.requireNonNull(Bukkit.getScoreboardManager()).getNewScoreboard();
-                var objective=board.registerNewObjective("ltffa_info",Criteria.DUMMY,
-                        Component.text(getConfig().getString("sidebar-name","LTFFA"),NamedTextColor.GOLD));
-                objective.setDisplaySlot(DisplaySlot.SIDEBAR);
-                objective.numberFormat(NumberFormat.blank());
-                var previous=player.getScoreboard();
-                player.setScoreboard(board);
-                return new Sidebar(previous,board,objective,new String[7]);
-            });
-            int kills=player.getStatistic(Statistic.PLAYER_KILLS);
-            int deaths=player.getStatistic(Statistic.DEATHS);
-            String kd=String.format(Locale.ROOT,"%.2f",kills/(double)Math.max(1,deaths));
-            int combat=combatSeconds(player);
-            String[] lines={"Ник: "+player.getName(),"Пинг: "+player.getPing()+" мс",
-                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd,"Монеты: "+coins(player),combat>0?"Бой: "+combat+" с":"Бой: нет"};
-            for(int i=0;i<lines.length;i++){
-                if(lines[i].equals(hud.lines[i]))continue;
-                hud.lines[i]=lines[i];
-                var score=hud.objective.getScore("line"+i);
-                score.setScore(lines.length-i);
-                score.customName(Component.text(lines[i],i==0?NamedTextColor.AQUA:NamedTextColor.WHITE));
-            }
+        for(Player player:Bukkit.getOnlinePlayers())refreshSidebar(player);
+    }
+
+    private void refreshSidebar(Player player){
+        if(player.getWorld()!=arena||!joined.contains(player.getUniqueId())){
+            removeSidebar(player);
+            return;
         }
+        Sidebar hud=sidebars.computeIfAbsent(player.getUniqueId(),id->{
+            var board=Objects.requireNonNull(Bukkit.getScoreboardManager()).getNewScoreboard();
+            var objective=board.registerNewObjective("ltffa_info",Criteria.DUMMY,
+                    Component.text(getConfig().getString("sidebar-name","LTFFA"),NamedTextColor.GOLD)
+                            .decorate(TextDecoration.BOLD)
+                            .append(Component.text("  /  FFA КБ",NamedTextColor.DARK_AQUA)
+                                    .decoration(TextDecoration.BOLD,false)));
+            objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+            objective.numberFormat(NumberFormat.blank());
+            var previous=player.getScoreboard();
+            player.setScoreboard(board);
+            return new Sidebar(previous,board,objective,new Component[9]);
+        });
+        int kills=player.getStatistic(Statistic.PLAYER_KILLS);
+        int deaths=player.getStatistic(Statistic.DEATHS);
+        String kd=String.format(Locale.ROOT,"%.2f",kills/(double)Math.max(1,deaths));
+        int ping=player.getPing();
+        int combat=combatSeconds(player);
+        Component divider=Component.text("──────────────",NamedTextColor.DARK_GRAY);
+        Component[] lines={
+                divider,
+                sidebarLine("Игрок",player.getName(),NamedTextColor.AQUA),
+                sidebarLine("Пинг",ping+" мс",ping<100?NamedTextColor.GREEN:NamedTextColor.YELLOW),
+                sidebarLine("Убийства",Integer.toString(kills),NamedTextColor.WHITE),
+                sidebarLine("Смерти",Integer.toString(deaths),NamedTextColor.WHITE),
+                sidebarLine("К/Д",kd,NamedTextColor.AQUA),
+                sidebarLine("Монеты",Long.toString(coins(player)),NamedTextColor.GOLD),
+                sidebarLine("Режим боя",combat>0?combat+" с":"Вне боя",
+                        combat>0?NamedTextColor.RED:NamedTextColor.GREEN),
+                divider
+        };
+        for(int i=0;i<lines.length;i++){
+            if(lines[i].equals(hud.lines[i]))continue;
+            hud.lines[i]=lines[i];
+            var score=hud.objective.getScore("line"+i);
+            score.setScore(lines.length-i);
+            score.customName(lines[i]);
+        }
+    }
+
+    private Component sidebarLine(String label,String value,NamedTextColor color){
+        return Component.text("  "+label+"  ",NamedTextColor.GRAY).append(Component.text(value,color));
     }
 
     private void removeSidebar(Player player){
@@ -858,7 +930,14 @@ public final class Arena extends JavaPlugin implements Listener {
 
     @Override public void onDisable(){
         flush();
-        for(Player player:Bukkit.getOnlinePlayers())removeSidebar(player);
+        for(Player player:Bukkit.getOnlinePlayers()){
+            InventoryView view=player.getOpenInventory();
+            if(view.getTopInventory().getHolder() instanceof KitMenu){
+                clearKitCursor(view);
+                player.closeInventory();
+            }
+            removeSidebar(player);
+        }
         for(ChunkPos pos:List.copyOf(pinned.keySet()))unpin(pos);
     }
 
