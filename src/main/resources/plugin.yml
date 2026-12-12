@@ -5,6 +5,9 @@ api-version: '1.21.4'
 depend: [AuthMe]
 softdepend: [SkinsRestorer]
 commands:
+  help:
+    description: Возможности текущего ранга LTFFA
+    usage: /help
   rank:
     aliases: [donate]
     description: Назначить ранг или вернуть расчёт по К/Д

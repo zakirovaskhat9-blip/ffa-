@@ -30,7 +30,7 @@ final class Staff implements Listener, CommandExecutor {
         this.plugin = plugin;
         this.ranks = ranks;
         Bukkit.getPluginManager().registerEvents(this, plugin);
-        for (String command : List.of("gm","vanish","staff","coins","invsee","tp","kick","ban","check","uncheck"))
+        for (String command : List.of("help","gm","vanish","staff","coins","invsee","tp","kick","ban","check","uncheck"))
             Objects.requireNonNull(plugin.getCommand(command)).setExecutor(this);
         Bukkit.getScheduler().runTaskTimer(plugin, () -> Bukkit.getOnlinePlayers().forEach(this::sync), 10, 10);
     }
@@ -204,7 +204,7 @@ final class Staff implements Listener, CommandExecutor {
         }
         String message = event.getMessage();
         String label = message.substring(1).split(" ", 2)[0].toLowerCase(Locale.ROOT);
-        if (label.equals("ban") || label.equals("kick") || label.equals("tp")) {
+        if (label.equals("help") || label.equals("ban") || label.equals("kick") || label.equals("tp")) {
             event.setMessage("/ffa-kb:" + message.substring(1));
         }
     }
@@ -222,6 +222,58 @@ final class Staff implements Listener, CommandExecutor {
         inspecting.remove(e.getPlayer().getUniqueId());
     }
 
+    private void hint(CommandSender sender, String command, String details) {
+        sender.sendMessage(Component.text(command, net.kyori.adventure.text.format.NamedTextColor.AQUA)
+                .append(Component.text(" — " + details, net.kyori.adventure.text.format.NamedTextColor.GRAY)));
+    }
+
+    private void showHelp(CommandSender sender, Player actor, Ranks.Rank rank) {
+        if (actor != null && !plugin.authenticated(actor)) {
+            hint(sender, "/reg или /login", "войдите, чтобы увидеть возможности ранга");
+            return;
+        }
+        Component title = actor == null ? Component.text("Консоль")
+                : rank == null ? Component.text("Игрок") : rank.plain.append(Component.text(actor.getName()));
+        sender.sendMessage(Component.text("LTFFA  •  ").append(title));
+        if (actor != null) {
+            hint(sender, "/spawn", "на остров через 3 с после последнего удара. Выход в бою — смерть");
+            hint(sender, "На острове", "магазин и редактор кита. За убийство +20 монет");
+            hint(sender, "Отделка брони", "держи броню в руке и используй ArmorTrimEdit");
+            hint(sender, "К/Д", "от 1,5 — Сильный, от 2 — PRIME, от 5 — MONSTER");
+            if (rank != null && !staff(rank))
+                hint(sender, "Твой ранг", "цветной значок в чате и перед ником над игроком");
+        }
+        if (!staff(rank)) return;
+        if (actor != null) {
+            hint(sender, "/check Ник", "заморозить игрока. 5 мин на ответ, выход — бан на 15 дней");
+            hint(sender, "/uncheck Ник", rank == CREATOR ? "завершить любую проверку" : "завершить свою проверку");
+        } else {
+            hint(sender, "uncheck Ник", "завершить проверку");
+        }
+        if (rank == JRMOD) return;
+        if (actor != null) hint(sender, "/vanish", "скрыться или стать видимым");
+        if (rank == MOD) {
+            hint(sender, "/staff", "включить полёт и неуязвимость или вернуться в выживание");
+            hint(sender, "/kick Ник [причина]", "исключить игрока, кроме сотрудников");
+            hint(sender, "/ban Ник 1 [причина]", "бан на сутки, кроме сотрудников");
+            return;
+        }
+        if (actor != null) {
+            hint(sender, "/gm 0|1|2|3", "выживание, креатив, приключение, наблюдатель");
+            hint(sender, "Строительство", "можно перестраивать спавн и ломать бедрок в креативе");
+            hint(sender, "/tp Ник", "телепортироваться к игроку");
+            hint(sender, "/invsee Ник", "открыть инвентарь игрока");
+        }
+        hint(sender, "/coins Ник число", "начислить монеты себе или другому игроку");
+        hint(sender, "/rank Ник ранг", "выдать ранг. /donate делает то же самое");
+        hint(sender, "Ранги", "strong, prime, monster, media, jrmod, mod, creator");
+        hint(sender, "/rank Ник auto", "вернуть автоматический ранг по К/Д");
+        hint(sender, "/kick Ник [причина]", "исключить игрока, кроме создателя");
+        hint(sender, "/ban Ник дни [причина]", "заблокировать на указанный срок, кроме создателя");
+        hint(sender, "/ffareset", "восстановить арену. /ffareset status — ход восстановления");
+        if (actor != null) hint(sender, "/minecraft:help", "список доступных команд Minecraft");
+    }
+
     private int number(String value) {
         try { return Integer.parseInt(value); }
         catch (NumberFormatException ex) { return -1; }
@@ -232,6 +284,10 @@ final class Staff implements Listener, CommandExecutor {
         if (actor == null && !(sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender)) return true;
         var rank = actor == null ? CREATOR : role(actor);
         String action = command.getName();
+        if (action.equals("help")) {
+            showHelp(sender, actor, rank);
+            return true;
+        }
         boolean review = action.equals("check") || action.equals("uncheck");
         boolean moderator = Set.of("vanish","staff","kick","ban").contains(action);
         if (!(rank == CREATOR || rank == MOD && (review || moderator) || rank == JRMOD && review)) {
