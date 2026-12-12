@@ -204,10 +204,57 @@ public final class Arena extends JavaPlugin implements Listener {
         requestPacks(e.getPlayer());
         e.getPlayer().sendMessage("Первый вход: /reg <пароль>. Уже зарегистрирован: /login <пароль>.");
     }
-    @EventHandler public void quit(PlayerQuitEvent e){
-        removeSidebar(e.getPlayer());
-        loadedPacks.remove(e.getPlayer().getUniqueId());
-        joined.remove(e.getPlayer().getUniqueId());firstFall.remove(e.getPlayer().getUniqueId());
+    @EventHandler(priority=EventPriority.LOWEST) public void quit(PlayerQuitEvent e){
+        Player player=e.getPlayer();
+        try {
+            if(player.getWorld()==arena && combatSeconds(player)>0 && !Bukkit.isStopping() && !player.isDead()){
+                player.setHealth(0);
+            }
+        } finally {
+            combatUntil.remove(player.getUniqueId());
+            removeSidebar(player);
+            loadedPacks.remove(player.getUniqueId());
+            joined.remove(player.getUniqueId());
+            firstFall.remove(player.getUniqueId());
+        }
+    }
+
+    private final Map<UUID,Long> combatUntil=new HashMap<>();
+    private static final long COMBAT_DURATION=java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+    private int combatSeconds(Player player) {
+        UUID id=player.getUniqueId();
+        Long until=combatUntil.get(id);
+        if(until==null)return 0;
+        long remaining=until-System.nanoTime();
+        if(remaining<=0){combatUntil.remove(id);return 0;}
+        return (int)((remaining+999_999_999L)/1_000_000_000L);
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void startCombat(EntityDamageByEntityEvent event){
+        if(!(event.getEntity() instanceof Player victim)||event.getFinalDamage()<=0)return;
+        Entity source=event.getDamager();
+        if(source instanceof Projectile projectile&&projectile.getShooter() instanceof Player shooter)source=shooter;
+        if(!(source instanceof Player attacker)||attacker.equals(victim))return;
+        if(victim.getWorld()!=arena||attacker.getWorld()!=arena||safe(victim.getLocation())||safe(attacker.getLocation())
+                ||!joined.contains(victim.getUniqueId())||!joined.contains(attacker.getUniqueId()))return;
+        long end=System.nanoTime()+COMBAT_DURATION;
+        combatUntil.put(attacker.getUniqueId(),end);
+        combatUntil.put(victim.getUniqueId(),end);
+    }
+
+    private boolean blockCombatReturn(Player player){
+        int seconds=combatSeconds(player);
+        if(seconds==0)return false;
+        player.sendMessage(Component.text("Ты в бою. До возврата на спавн: "+seconds+" с.",NamedTextColor.RED));
+        return true;
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void preventCombatTeleport(PlayerTeleportEvent event){
+        Location to=event.getTo();
+        if(to!=null&&safe(to)&&!safe(event.getFrom())&&blockCombatReturn(event.getPlayer()))event.setCancelled(true);
     }
     private void giveKit(Player p){
         PlayerInventory inv=p.getInventory();
@@ -388,16 +435,16 @@ public final class Arena extends JavaPlugin implements Listener {
         private KitMenu(Player player){
             items=kitItems();
             layout=kitLayout(player,items);
-            inventory=Bukkit.createInventory(this,45,Component.text("Редактор кита"));
+            inventory=Bukkit.createInventory(this,54,Component.text("Редактор кита"));
             render();
         }
 
         @Override public Inventory getInventory(){return inventory;}
 
         private int targetSlot(int guiSlot){
-            if(guiSlot>=0&&guiSlot<27)return guiSlot+9;
-            if(guiSlot>=27&&guiSlot<36)return guiSlot-27;
-            return guiSlot==40?KIT_OFFHAND:-1;
+            if(guiSlot>=9&&guiSlot<36)return guiSlot;
+            if(guiSlot>=36&&guiSlot<45)return guiSlot-36;
+            return guiSlot==7?KIT_OFFHAND:-1;
         }
 
         private void render(){
@@ -410,43 +457,59 @@ public final class Arena extends JavaPlugin implements Listener {
                 if(icon!=null&&target==selected){
                     var meta=icon.getItemMeta();
                     meta.setEnchantmentGlintOverride(true);
+                    var lore=meta.lore()==null?new ArrayList<Component>():new ArrayList<>(meta.lore());
+                    lore.add(Component.text("Выбран. Нажми на нужный слот.",NamedTextColor.YELLOW));
+                    meta.lore(lore);
                     icon.setItemMeta(meta);
                 }
                 inventory.setItem(slot,icon);
             }
-            inventory.setItem(36,menuLabel(Material.PAPER,"Раскладка кита",
-                    "Сначала нажми на предмет, потом на нужный слот.",
-                    "Четвёртый ряд — хотбар. Центральный нижний слот — вторая рука."));
-            inventory.setItem(44,menuLabel(Material.LIME_DYE,"Сохранено автоматически"));
+            inventory.setItem(0,ench(Material.DIAMOND_HELMET,Enchantment.PROTECTION,3));
+            inventory.setItem(1,ench(Material.DIAMOND_CHESTPLATE,Enchantment.PROTECTION,3));
+            inventory.setItem(2,ench(Material.DIAMOND_LEGGINGS,Enchantment.PROTECTION,3));
+            inventory.setItem(3,ench(Material.DIAMOND_BOOTS,Enchantment.PROTECTION,3));
+            inventory.setItem(49,menuLabel(Material.PAPER,"Копия инвентаря",
+                    "Выбери предмет, затем кликни по нужному слоту.",
+                    "Четвёртый ряд после брони — хотбар. Щит сверху — вторая рука."));
+            inventory.setItem(53,menuLabel(Material.LIME_DYE,"Перестановки сохраняются сразу"));
         }
 
-        private void click(Player player,int guiSlot){
+        private void swap(Player player,int from,int to){
+            int index=layout[from];
+            layout[from]=layout[to];
+            layout[to]=index;
+            selected=-1;
+            player.getPersistentDataContainer().set(kitLayoutKey,PersistentDataType.INTEGER_ARRAY,layout.clone());
+        }
+
+        private void click(Player player,int guiSlot,int hotbar){
             int target=targetSlot(guiSlot);
             if(target==-1)return;
-            if(selected==-1){
+            if(hotbar>=0&&hotbar<9)swap(player,target,hotbar);
+            else if(selected==-1){
                 if(layout[target]!=-1)selected=target;
-            }else{
-                int index=layout[selected];
-                layout[selected]=layout[target];
-                layout[target]=index;
-                selected=-1;
-                player.getPersistentDataContainer().set(kitLayoutKey,PersistentDataType.INTEGER_ARRAY,layout.clone());
-            }
+            }else if(target==selected) selected=-1;
+            else swap(player,selected,target);
             render();
         }
     }
 
     @EventHandler(priority=EventPriority.HIGHEST)
     public void spawnMenuClick(InventoryClickEvent event){
-        InventoryHolder holder=event.getView().getTopInventory().getHolder();
+        Inventory top=event.getView().getTopInventory();
+        InventoryHolder holder=top.getHolder();
         if(!(holder instanceof ShopMenu)&&!(holder instanceof KitMenu))return;
         event.setCancelled(true);
+        int slot=event.getRawSlot();
         if(!(event.getWhoClicked() instanceof Player player) || !joined.contains(player.getUniqueId())
-                || !safe(player.getLocation()) || event.getClickedInventory()!=event.getView().getTopInventory()
-                || event.getClick()!=org.bukkit.event.inventory.ClickType.LEFT
-                    && event.getClick()!=org.bukkit.event.inventory.ClickType.RIGHT)return;
-        if(holder instanceof ShopMenu shop)shop.click(player,event.getRawSlot());
-        else if(holder instanceof KitMenu editor)editor.click(player,event.getRawSlot());
+                || !safe(player.getLocation()) || slot<0 || slot>=top.getSize())return;
+        var click=event.getClick();
+        boolean pointer=click==org.bukkit.event.inventory.ClickType.LEFT||click==org.bukkit.event.inventory.ClickType.RIGHT;
+        if(holder instanceof ShopMenu shop && pointer)shop.click(player,slot);
+        else if(holder instanceof KitMenu editor){
+            if(pointer)editor.click(player,slot,-1);
+            else if(click==org.bukkit.event.inventory.ClickType.NUMBER_KEY)editor.click(player,slot,event.getHotbarButton());
+        }
     }
 
     @EventHandler(priority=EventPriority.HIGHEST)
@@ -531,6 +594,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private static ItemStack tool(Material m){ItemStack i=ench(m,Enchantment.EFFICIENCY,4);i.addEnchantment(Enchantment.UNBREAKING,3);return i;}
     @EventHandler public void death(PlayerDeathEvent e){
         if(e.getEntity().getWorld()==arena){
+            combatUntil.remove(e.getEntity().getUniqueId());
             Player killer=e.getEntity().getKiller();
             if(killer!=null && killer!=e.getEntity() && joined.contains(killer.getUniqueId())){
                 killer.getPersistentDataContainer().set(coinKey,PersistentDataType.LONG,coins(killer)+20);
@@ -696,13 +760,14 @@ public final class Arena extends JavaPlugin implements Listener {
                 objective.numberFormat(NumberFormat.blank());
                 var previous=player.getScoreboard();
                 player.setScoreboard(board);
-                return new Sidebar(previous,board,objective,new String[6]);
+                return new Sidebar(previous,board,objective,new String[7]);
             });
             int kills=player.getStatistic(Statistic.PLAYER_KILLS);
             int deaths=player.getStatistic(Statistic.DEATHS);
             String kd=String.format(Locale.ROOT,"%.2f",kills/(double)Math.max(1,deaths));
+            int combat=combatSeconds(player);
             String[] lines={"Ник: "+player.getName(),"Пинг: "+player.getPing()+" мс",
-                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd,"Монеты: "+coins(player)};
+                    "Убийства: "+kills,"Смерти: "+deaths,"К/Д: "+kd,"Монеты: "+coins(player),combat>0?"Бой: "+combat+" с":"Бой: нет"};
             for(int i=0;i<lines.length;i++){
                 if(lines[i].equals(hud.lines[i]))continue;
                 hud.lines[i]=lines[i];
@@ -970,6 +1035,7 @@ public final class Arena extends JavaPlugin implements Listener {
             player.sendMessage(Component.text("Сначала войди на сервер через /login или /reg.",NamedTextColor.RED));
             return;
         }
+        if(blockCombatReturn(player))return;
         if(player.teleport(spawn())){
             clearFallProtection(player);
             player.sendMessage(Component.text("Ты на спавне FFA.",NamedTextColor.GREEN));
