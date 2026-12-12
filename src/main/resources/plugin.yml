@@ -7,7 +7,27 @@ softdepend: [SkinsRestorer]
 commands:
   rank:
     description: Назначить ранг или вернуть расчёт по К/Д
-    usage: /rank <ник> <strong|prime|monster|jrmod|mod|creator|auto>
+    usage: /rank <ник> <strong|prime|monster|media|jrmod|mod|creator|auto>
+  gm:
+    usage: /gm <0|1|2|3>
+  vanish:
+    usage: /vanish
+  staff:
+    usage: /staff
+  coins:
+    usage: /coins <ник> <количество>
+  invsee:
+    usage: /invsee <ник>
+  tp:
+    usage: /tp <ник>
+  kick:
+    usage: /kick <ник> [причина]
+  ban:
+    usage: /ban <ник> [дни] [причина]
+  check:
+    usage: /check <ник>
+  uncheck:
+    usage: /uncheck <ник>
   spawn:
     description: Return to the FFA spawn island
     usage: /spawn

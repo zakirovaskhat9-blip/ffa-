@@ -37,6 +37,7 @@ public final class Arena extends JavaPlugin implements Listener {
     private record Pos(int x,int y,int z) {}
     private World arena, baseline;
     private Ranks ranks;
+    private Staff staff;
     private Method auth;
     private Object authApi;
     private NamespacedKey kitGiven, kitPotionKey, kitBuffKey, coinKey, kitLayoutKey, npcKey, droppedAtKey;
@@ -154,6 +155,8 @@ public final class Arena extends JavaPlugin implements Listener {
         npcKey=new NamespacedKey(this,"spawn_npc");
         droppedAtKey=new NamespacedKey(this,"dropped_at");
         ranks = new Ranks(this, this::authenticated);
+        staff = new Staff(this, ranks);
+        ranks.onChange(staff::sync);
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTask(this,this::setupSpawnNpcs);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);
@@ -185,7 +188,7 @@ public final class Arena extends JavaPlugin implements Listener {
         },20L,20L);
         if(!dirty.isEmpty())Bukkit.getScheduler().runTaskLater(this,this::startReset,100L);
     }
-    private boolean authenticated(Player p) {
+    boolean authenticated(Player p) {
         try {return (boolean)auth.invoke(authApi,p);}
         catch(ReflectiveOperationException ex) {return false;}
     }
@@ -319,7 +322,13 @@ public final class Arena extends JavaPlugin implements Listener {
         return layout;
     }
 
-    private long coins(Player player){
+    void grantCoins(Player player, int amount) {
+        long balance = Math.min(Long.MAX_VALUE - amount, coins(player)) + amount;
+        player.getPersistentDataContainer().set(coinKey, PersistentDataType.LONG, balance);
+        player.sendMessage("Получено монет: " + amount);
+    }
+
+    long coins(Player player){
         return player.getPersistentDataContainer().getOrDefault(coinKey,PersistentDataType.LONG,0L);
     }
 
@@ -724,7 +733,7 @@ public final class Arena extends JavaPlugin implements Listener {
     }
 
     @EventHandler(ignoreCancelled=true) public void interact(PlayerInteractEvent e){
-        if(!safe(e.getPlayer().getLocation()))return;
+        if(!safe(e.getPlayer().getLocation()) || staff.creator(e.getPlayer()))return;
         if(e.getClickedBlock()==null||e.getClickedBlock().getType()!=Material.ENDER_CHEST)e.setCancelled(true);
     }
     private void record(Block b){
@@ -736,8 +745,9 @@ public final class Arena extends JavaPlugin implements Listener {
     }
     private void change(Player p,Block b,Cancellable e){
         if(b.getWorld()!=arena)return;
-        if(isRestoring(b)||b.getType()==Material.BEDROCK||safe(b.getLocation())||safe(p.getLocation())
-            ||!joined.contains(p.getUniqueId()))e.setCancelled(true);
+        if(staff.creator(p) && safe(b.getLocation()))return;
+        if(isRestoring(b)||!staff.creator(p) && (b.getType()==Material.BEDROCK||safe(b.getLocation())||safe(p.getLocation())
+            ||!joined.contains(p.getUniqueId())))e.setCancelled(true);
         else {
             record(b);
             for(var face:List.of(BlockFace.NORTH,BlockFace.SOUTH,BlockFace.EAST,BlockFace.WEST,BlockFace.UP,BlockFace.DOWN)){
@@ -752,7 +762,7 @@ public final class Arena extends JavaPlugin implements Listener {
     }
     @EventHandler(ignoreCancelled=true) public void place(BlockPlaceEvent e){
         change(e.getPlayer(),e.getBlock(),e);
-        if(!e.isCancelled()&&e instanceof BlockMultiPlaceEvent multi)multi.getReplacedBlockStates().forEach(b->record(b.getBlock()));
+        if(!e.isCancelled()&&!safe(e.getBlock().getLocation())&&e instanceof BlockMultiPlaceEvent multi)multi.getReplacedBlockStates().forEach(b->record(b.getBlock()));
     }
     @EventHandler(ignoreCancelled=true) public void broken(BlockBreakEvent e){change(e.getPlayer(),e.getBlock(),e);}
     @EventHandler(ignoreCancelled=true) public void bucket(PlayerBucketEmptyEvent e){change(e.getPlayer(),e.getBlock(),e);}
@@ -937,6 +947,7 @@ public final class Arena extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable(){
+        if (staff != null) staff.shutdown();
         flush();
         for(Player player:Bukkit.getOnlinePlayers()){
             InventoryView view=player.getOpenInventory();

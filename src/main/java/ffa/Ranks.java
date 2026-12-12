@@ -30,6 +30,7 @@ final class Ranks implements Listener {
         MONSTER("MONSTER", 0xFF4747, "c", "♦"),
         JRMOD("Младший модер", 0x60E9FF, "d", "◇"),
         MOD("Модер", 0x519BFF, "e", "◆"),
+        MEDIA("Медиа", 0xFF75B9, "b", "★"),
         CREATOR("Создатель", 0xD778FF, "f", "♛");
 
         final Component plain;
@@ -81,7 +82,11 @@ final class Ranks implements Listener {
         icons.remove(id);
     }
 
-    private Rank resolve(Player player) {
+    private java.util.function.Consumer<Player> changed;
+
+    void onChange(java.util.function.Consumer<Player> listener) { changed = listener; }
+
+    Rank resolve(Player player) {
         String manual = player.getPersistentDataContainer().get(override, PersistentDataType.STRING);
         if (manual != null) return Rank.valueOf(manual);
         return Rank.automatic(player.getStatistic(Statistic.PLAYER_KILLS), player.getStatistic(Statistic.DEATHS));
@@ -163,6 +168,7 @@ final class Ranks implements Listener {
             }
             data.set(override, PersistentDataType.STRING, rank.name());
         }
+        changed.accept(target);
         sender.sendMessage("Ранг " + target.getName() + " обновлён (" + args[1] + ").");
         return true;
     }
