@@ -153,7 +153,7 @@ public final class Arena extends JavaPlugin implements Listener {
         kitLayoutKey=new NamespacedKey(this,"kit_layout");
         npcKey=new NamespacedKey(this,"spawn_npc");
         droppedAtKey=new NamespacedKey(this,"dropped_at");
-        ranks = new Ranks(this, player -> joined.contains(player.getUniqueId()) && authenticated(player));
+        ranks = new Ranks(this, this::authenticated);
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTask(this,this::setupSpawnNpcs);
         Bukkit.getScheduler().runTaskTimer(this,this::admit,10L,10L);

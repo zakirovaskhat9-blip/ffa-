@@ -20,7 +20,7 @@ final class Ranks implements Listener {
     private static final UUID PACK = UUID.nameUUIDFromBytes(HASH);
     private static final String URL = "https://raw.githubusercontent.com/zakirovaskhat9-blip/ffa-/82b0053a85654826bc5ffc9bed0aeac5e324bffd/rank-icons.zip";
     private final NamespacedKey override;
-    private final Predicate<Player> admitted;
+    private final Predicate<Player> authenticated;
     private final Set<UUID> icons = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Rank> active = new ConcurrentHashMap<>();
 
@@ -54,8 +54,8 @@ final class Ranks implements Listener {
         String team() { return "lt_" + name(); }
     }
 
-    Ranks(Arena arena, Predicate<Player> admitted) {
-        this.admitted = admitted;
+    Ranks(Arena arena, Predicate<Player> authenticated) {
+        this.authenticated = authenticated;
         override = new NamespacedKey(arena, "manual_rank");
         Bukkit.getPluginManager().registerEvents(this, arena);
         Objects.requireNonNull(arena.getCommand("rank")).setExecutor(this::command);
@@ -131,14 +131,24 @@ final class Ranks implements Listener {
 
     private boolean command(CommandSender sender, Command command, String alias, String[] args) {
         if (!(sender instanceof ConsoleCommandSender) && !(sender instanceof RemoteConsoleCommandSender)
-                && !(sender instanceof Player p && admitted.test(p) && resolve(p) == Rank.CREATOR)) {
+                && !(sender instanceof Player p && authenticated.test(p) && resolve(p) == Rank.CREATOR)) {
             sender.sendMessage("Выдавать ранги могут создатель и консоль.");
             return true;
         }
         if (args.length != 2) return false;
-        Player target = Bukkit.getPlayerExact(args[0]);
-        if (target == null || !admitted.test(target)) {
-            sender.sendMessage("Игрок должен войти на сервер и авторизоваться.");
+        Player target = Bukkit.getOnlinePlayers().stream()
+                .filter(player -> player.getName().equalsIgnoreCase(args[0]))
+                .findFirst().orElse(null);
+        if (target == null) {
+            sender.sendMessage("Игрок «" + args[0] + "» не найден. Укажи полный игровой ник без префикса.");
+            if (!(sender instanceof Player)) {
+                var names = Bukkit.getOnlinePlayers().stream().map(Player::getName).sorted().toList();
+                sender.sendMessage(names.isEmpty() ? "Сейчас сервер пуст." : "В сети: " + String.join(", ", names));
+            }
+            return true;
+        }
+        if (!authenticated.test(target)) {
+            sender.sendMessage("Игрок " + target.getName() + " в сети. AuthMe ещё не подтвердил вход через /login.");
             return true;
         }
         var data = target.getPersistentDataContainer();
