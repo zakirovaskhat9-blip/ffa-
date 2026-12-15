@@ -3,6 +3,7 @@ package ffa;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.Comparator;
 import org.bukkit.*;
 import org.bukkit.block.*;
 import org.bukkit.block.data.BlockData;
@@ -253,13 +254,14 @@ public final class ArenaReset extends JavaPlugin implements Listener {
 
     private boolean loadPair(ChunkPos pos) {
         if (pinned.get(pos) != null) return true;
+        if (loading.containsKey(pos)) return false;
         if (!baseline.isChunkGenerated(pos.x,pos.z)) {
             failedChunks.add(pos);
             getLogger().warning("Missing reference chunk " + pos);
             return false;
         }
         if(!arena.isChunkLoaded(pos.x,pos.z) || !baseline.isChunkLoaded(pos.x,pos.z)){
-            if(loading.size()<8 && !loading.containsKey(pos)){
+            if(loading.size()<8){
                 long started=System.nanoTime();
                 loading.put(pos,started);
                 long run=resetId;
