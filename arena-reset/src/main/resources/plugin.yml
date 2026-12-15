@@ -1,0 +1,12 @@
+name: LTFFAArenaReset
+main: ffa.ArenaReset
+version: '1.0'
+api-version: '1.21.4'
+softdepend: [FFA-KB]
+commands:
+  ffareset:
+    permission: ffa.reset
+    usage: /ffareset [status]
+permissions:
+  ffa.reset:
+    default: op
