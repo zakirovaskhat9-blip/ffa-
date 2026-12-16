@@ -77,7 +77,17 @@ jobs:
            @EventHandler public void spawn(PlayerRespawnEvent e){Bukkit.getScheduler().runTask(this,()->equip(e.getPlayer()));}
            long bal(Player p){return p.getPersistentDataContainer().getOrDefault(money,LONG,0L);}
            void pay(Player p,long n){p.getPersistentDataContainer().set(money,LONG,bal(p)+n);}
-           @EventHandler public void death(PlayerDeathEvent e){var k=e.getEntity().getKiller();if(k!=null&&k!=e.getEntity()&&k.getWorld().getName().equals("world"))pay(k,20);}
+           @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+           public void death(PlayerDeathEvent e){
+            Player victim=e.getEntity(), k=victim.getKiller();
+            if(k==null||k.equals(victim)||!victim.getWorld().getName().equals("world"))return;
+            int reward=20;
+            pay(k,reward);
+            String kill="§x§6§8§8§B§B§DУбийство §f"+victim.getName();
+            String gain="§6+"+reward+" монет";
+            k.sendMessage(kill+" §8• "+gain);
+            k.sendTitle(kill,gain,5,35,10);
+           }
            ItemStack label(ItemStack i,String s){var c=i.clone();var m=c.getItemMeta();m.setLore(List.of("§e"+s));c.setItemMeta(m);return c;}
            int slot(int j){return j<9?27+j:j<36?j-9:40;}
            class Menu implements InventoryHolder {
@@ -149,7 +159,7 @@ jobs:
           cat > LTMarket/plugin.yml <<'EOF'
           name: LTMarket
           main: lt.LTMarket
-          version: '1.1'
+          version: '1.2'
           api-version: '1.21.11'
           commands:
             ltkit:
@@ -283,7 +293,11 @@ jobs:
            String title,accent;
            String color(String s){return ChatColor.translateAlternateColorCodes('&',s);}
            public void onEnable(){
-            getConfig().addDefault("title","&b&lLT&f&lFFA");getConfig().addDefault("accent","&b");
+            String blue="&x&6&8&8&B&B&D";
+            String logo=blue+"&lL T F F A";
+            if("&b&lLT&f&lFFA".equals(getConfig().getString("title")))getConfig().set("title",logo);
+            if("&b".equals(getConfig().getString("accent")))getConfig().set("accent",blue);
+            getConfig().addDefault("title",logo);getConfig().addDefault("accent",blue);
             getConfig().options().copyDefaults(true);saveConfig();
             title=color(getConfig().getString("title"));accent=color(getConfig().getString("accent"));
             Bukkit.getPluginManager().registerEvents(this,this);
@@ -326,7 +340,7 @@ jobs:
           cat > LTBoard/plugin.yml <<'EOF'
           name: LTBoard
           main: lt.LTBoard
-          version: '1.0'
+          version: '1.1'
           api-version: '1.21.11'
           EOF
           mvn -q compile
