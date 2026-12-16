@@ -97,14 +97,22 @@ jobs:
              p.openInventory(inv);
             }
            }
+           @EventHandler public void hide(PlayerCommandSendEvent e){
+            e.getCommands().removeIf(x->x.equalsIgnoreCase("ltcoins")||x.equalsIgnoreCase("ltmarket:ltcoins"));
+           }
+           @Override public List<String> onTabComplete(CommandSender s,Command c,String l,String[] args){
+            return s==Bukkit.getConsoleSender()?null:List.of();
+           }
            public boolean onCommand(CommandSender s,Command c,String l,String[] args){
-            if(c.getName().equals("ltcoins")&&args.length==2&&s.hasPermission("lt.admin")){
-             var t=Bukkit.getPlayerExact(args[0]);try{int n=Integer.parseInt(args[1]);if(n<=0||t==null)throw new IllegalArgumentException();pay(t,n);s.sendMessage("Баланс "+t.getName()+" — "+bal(t));}catch(Exception ex){s.sendMessage("/ltcoins Ник Сумма");}return true;
+            if(c.getName().equals("ltcoins")){
+             if(s!=Bukkit.getConsoleSender()){s.sendMessage("§cКоманда доступна только в консоли сервера.");return true;}
+             if(args.length!=2){s.sendMessage("ltcoins Ник Сумма");return true;}
+             var t=Bukkit.getPlayerExact(args[0]);try{int n=Integer.parseInt(args[1]);if(n<=0||t==null)throw new IllegalArgumentException();pay(t,n);s.sendMessage("Баланс "+t.getName()+" — "+bal(t));}catch(Exception ex){s.sendMessage("ltcoins Ник Сумма");}return true;
             }
             if(!(s instanceof Player p))return false;
             switch(c.getName()){
              case "lttrap":if(p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;var i=p.getInventory().getItemInMainHand().clone();if(i.getType().isAir())return false;i.setAmount(1);getConfig().set("trap",i);saveConfig();p.sendMessage("Образец трапки сохранён");break;
-             case "ltcoins":p.sendMessage("Монеты — "+bal(p));break;
+             case "coins":p.sendMessage("Монеты — "+bal(p));break;
              default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
             }return true;
            }
@@ -141,7 +149,7 @@ jobs:
           cat > LTMarket/plugin.yml <<'EOF'
           name: LTMarket
           main: lt.LTMarket
-          version: '1.0'
+          version: '1.1'
           api-version: '1.21.11'
           commands:
             ltkit:
@@ -149,7 +157,9 @@ jobs:
             ltshop:
               aliases: [shop]
             ltcoins:
-              aliases: [coins]
+              description: Только консоль
+            coins:
+              description: Мой баланс
             lttrap:
               permission: lt.admin
           permissions:
