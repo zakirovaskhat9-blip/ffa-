@@ -44,7 +44,7 @@ jobs:
             var i=new ItemStack(STICKY_PISTON,1);
             var meta=i.getItemMeta();
             meta.setDisplayName("§b§lДва на два • LTFFA");
-            meta.getPersistentDataContainer().set(new NamespacedKey("ltblueprint","kind"),STRING,"kit");
+            meta.getPersistentDataContainer().set(new NamespacedKey("ltblueprint","kind"),PersistentDataType.STRING,"kit");
             i.setItemMeta(meta);
             return i;
            }
