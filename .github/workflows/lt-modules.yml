@@ -1,0 +1,256 @@
+name: LT modules
+on: [push]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          mkdir -p src/main/java/lt dist
+          cat > pom.xml <<'EOF'
+          <project><modelVersion>4.0.0</modelVersion><groupId>lt</groupId><artifactId>modules</artifactId><version>1</version><properties><maven.compiler.source>21</maven.compiler.source><maven.compiler.target>21</maven.compiler.target></properties><repositories><repository><id>spigot</id><url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url></repository></repositories><dependencies><dependency><groupId>org.spigotmc</groupId><artifactId>spigot-api</artifactId><version>1.21.11-R0.1-SNAPSHOT</version></dependency></dependencies></project>
+          EOF
+          cat > src/main/java/lt/LTMarket.java <<'EOF'
+          package lt;
+          import org.bukkit.*;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.*;
+          import org.bukkit.event.entity.*;
+          import org.bukkit.event.player.*;
+          import org.bukkit.event.inventory.*;
+          import org.bukkit.inventory.*;
+          import org.bukkit.inventory.meta.*;
+          import org.bukkit.persistence.*;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.*;
+          import org.bukkit.enchantments.Enchantment;
+          import java.util.*;
+          import static org.bukkit.Material.*;
+          import static org.bukkit.persistence.PersistentDataType.*;
+          public final class LTMarket extends JavaPlugin implements Listener {
+           final NamespacedKey money=new NamespacedKey("ffa-kb","coins"),layout=new NamespacedKey("ffa-kb","kit_layout"),given=new NamespacedKey(this,"given");
+           ItemStack item(Material m,int n,Object... ench){
+            var i=new ItemStack(m,n);
+            for(int j=0;j<ench.length;j+=2)i.addUnsafeEnchantment((Enchantment)ench[j],(int)ench[j+1]);
+            return i;
+           }
+           ItemStack tool(Material m){return item(m,1,Enchantment.EFFICIENCY,4,Enchantment.UNBREAKING,3);}
+           ItemStack potion(){
+            var i=new ItemStack(SPLASH_POTION);var m=(PotionMeta)i.getItemMeta();
+            m.setMaxStackSize(8);m.setDisplayName("§dСила I + Скорость I");
+            for(var t:List.of(PotionEffectType.STRENGTH,PotionEffectType.SPEED))m.addCustomEffect(new PotionEffect(t,-1,0),true);
+            i.setItemMeta(m);i.setAmount(8);return i;
+           }
+           ItemStack[] kit,armor;
+           List<ItemStack> goods=new ArrayList<>();List<Integer> prices=new ArrayList<>();
+           void sell(ItemStack i,int price){goods.add(i);prices.add(price);}
+           public void onEnable(){
+            kit=new ItemStack[]{item(DIAMOND_SWORD,1,Enchantment.SHARPNESS,5),tool(DIAMOND_PICKAXE),tool(DIAMOND_AXE),item(GOLDEN_APPLE,64),item(GOLDEN_APPLE,64),item(COBWEB,24),item(FLINT_AND_STEEL,1),item(BUCKET,8),item(OAK_LOG,64),item(COBBLESTONE,64),item(ENDER_PEARL,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),potion(),item(TNT,8),item(TOTEM_OF_UNDYING,1)};
+            armor=List.of(DIAMOND_BOOTS,DIAMOND_LEGGINGS,DIAMOND_CHESTPLATE,DIAMOND_HELMET).stream().map(m->item(m,1,Enchantment.PROTECTION,3)).toArray(ItemStack[]::new);
+            for(var a:armor)sell(a,10);
+            int[] costs={8,5,5,4,0,4,2,2,3,2,6,2,0,0,0,6,8,50};
+            for(int j=0;j<kit.length;j++)if(costs[j]>0)sell(j==3?item(GOLDEN_APPLE,16):kit[j],costs[j]);
+            sell(item(ENDER_PEARL,16),100);sell(item(WIND_CHARGE,64),200);
+            sell(item(IRON_SPEAR,1,Enchantment.SHARPNESS,5,Enchantment.LUNGE,3),200);
+            Bukkit.getPluginManager().registerEvents(this,this);
+           }
+           int[] read(Player p){
+            int[] a=p.getPersistentDataContainer().get(layout,INTEGER_ARRAY);
+            if(a!=null&&a.length==37&&Arrays.stream(a).allMatch(x->x>=-1&&x<18)&&Arrays.stream(a).filter(x->x>=0).count()==18&&Arrays.stream(a).filter(x->x>=0).distinct().count()==18)return a;
+            a=new int[37];Arrays.fill(a,-1);for(int j=0;j<17;j++)a[j]=j;a[36]=17;return a;
+           }
+           void equip(Player p){
+            if(!p.isOnline()||p.isDead()||!p.getWorld().getName().equals("world"))return;
+            var inv=p.getInventory();for(var i:inv.getContents())if(i!=null&&!i.getType().isAir())return;
+            int[] a=read(p);
+            for(int j=0;j<37;j++)if(a[j]>=0)inv.setItem(j==36?40:j,kit[a[j]].clone());
+            for(int j=0;j<4;j++)inv.setItem(36+j,armor[j].clone());
+            p.getPersistentDataContainer().set(given,BYTE,(byte)1);
+           }
+           @EventHandler public void join(PlayerJoinEvent e){var p=e.getPlayer();if(!p.getPersistentDataContainer().has(given,BYTE))Bukkit.getScheduler().runTaskLater(this,()->equip(p),20);}
+           @EventHandler public void spawn(PlayerRespawnEvent e){Bukkit.getScheduler().runTask(this,()->equip(e.getPlayer()));}
+           long bal(Player p){return p.getPersistentDataContainer().getOrDefault(money,LONG,0L);}
+           void pay(Player p,long n){p.getPersistentDataContainer().set(money,LONG,bal(p)+n);}
+           @EventHandler public void death(PlayerDeathEvent e){var k=e.getEntity().getKiller();if(k!=null&&k!=e.getEntity()&&k.getWorld().getName().equals("world"))pay(k,20);}
+           ItemStack label(ItemStack i,String s){var c=i.clone();var m=c.getItemMeta();m.setLore(List.of("§e"+s));c.setItemMeta(m);return c;}
+           int slot(int j){return j<9?27+j:j<36?j-9:40;}
+           class Menu implements InventoryHolder {
+            Inventory inv;int[] a;ItemStack trap;
+            public Inventory getInventory(){return inv;}
+            Menu(Player p,boolean edit){
+             inv=Bukkit.createInventory(this,edit?45:27,edit?"Кит • внизу вторая рука":"Магазин • "+bal(p)+" мон.");
+             if(edit){
+              a=read(p);for(int j=0;j<37;j++)if(a[j]>=0)inv.setItem(slot(j),kit[a[j]].clone());
+              for(int j=36;j<45;j++)if(j!=40)inv.setItem(j,label(item(GRAY_STAINED_GLASS_PANE,1),"По центру — вторая рука"));
+             }else{
+              for(int j=0;j<goods.size();j++)inv.setItem(j,label(goods.get(j),prices.get(j)+" мон."));
+              trap=getConfig().getItemStack("trap");
+              inv.setItem(25,label(trap==null?item(BARRIER,1):trap,trap==null?"Трапка ещё не настроена":"Трапка • 100 мон."));
+              inv.setItem(26,label(item(SOUL_LANTERN,1),"Обмен душ — /souls"));
+             }
+             p.openInventory(inv);
+            }
+           }
+           public boolean onCommand(CommandSender s,Command c,String l,String[] args){
+            if(c.getName().equals("ltcoins")&&args.length==2&&s.hasPermission("lt.admin")){
+             var t=Bukkit.getPlayerExact(args[0]);try{int n=Integer.parseInt(args[1]);if(n<=0||t==null)throw new IllegalArgumentException();pay(t,n);s.sendMessage("Баланс "+t.getName()+" — "+bal(t));}catch(Exception ex){s.sendMessage("/ltcoins Ник Сумма");}return true;
+            }
+            if(!(s instanceof Player p))return false;
+            switch(c.getName()){
+             case "lttrap":var i=p.getInventory().getItemInMainHand().clone();if(i.getType().isAir())return false;i.setAmount(1);getConfig().set("trap",i);saveConfig();p.sendMessage("Образец трапки сохранён");break;
+             case "ltcoins":p.sendMessage("Монеты — "+bal(p));break;
+             default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
+            }return true;
+           }
+           @EventHandler public void drag(InventoryDragEvent e){if(e.getView().getTopInventory().getHolder() instanceof Menu)e.setCancelled(true);}
+           @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void click(InventoryClickEvent e){
+            if(!(e.getView().getTopInventory().getHolder() instanceof Menu m))return;
+            int j=e.getRawSlot();var p=(Player)e.getWhoClicked();
+            if(m.a!=null&&((j>=0&&j<36)||j==40)&&(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
+            e.setCancelled(true);
+            if(m.a!=null||j<0||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
+            ItemStack i=j<goods.size()?goods.get(j):j==25?m.trap:null;if(i==null)return;
+            int cost=j==25?100:prices.get(j);
+            if(bal(p)<cost){p.sendMessage("§cНе хватает монет");return;}
+            int free=p.getInventory().firstEmpty();if(free<0){p.sendMessage("Освободи слот");return;}
+            pay(p,-cost);p.getInventory().setItem(free,i.clone());p.sendMessage("§aПокупка −"+cost+" • Осталось "+bal(p));
+            Bukkit.getScheduler().runTask(this,()->{if(p.getOpenInventory().getTopInventory()==m.inv)new Menu(p,false);});
+           }
+           @EventHandler public void close(InventoryCloseEvent e){
+            if(!(e.getInventory().getHolder() instanceof Menu m)||m.a==null)return;
+            var p=e.getPlayer();p.setItemOnCursor(null);
+            boolean[] used=new boolean[18];int[] a=new int[37];Arrays.fill(a,-1);
+            for(int j=0;j<37;j++){
+             var i=m.inv.getItem(slot(j));if(i==null||i.getType().isAir())continue;
+             for(int k=0;k<18;k++)if(!used[k]&&kit[k].equals(i)){used[k]=true;a[j]=k;break;}
+             if(a[j]<0){p.sendMessage("§cВерни полные стопки. Старая раскладка сохранена.");return;}
+            }
+            for(boolean b:used)if(!b){p.sendMessage("§cПоложи всё со своего курсора в меню. Изменения отменены.");return;}
+            p.getPersistentDataContainer().set(layout,INTEGER_ARRAY,a);p.sendMessage("§aКит сохранён");
+           }
+          }
+          EOF
+          mkdir -p LTMarket/lt
+          cat > LTMarket/plugin.yml <<'EOF'
+          name: LTMarket
+          main: lt.LTMarket
+          version: '1.0'
+          api-version: '1.21.11'
+          commands:
+            ltkit:
+              aliases: [kit, kitedit]
+            ltshop:
+              aliases: [shop]
+            ltcoins:
+              aliases: [coins]
+            lttrap:
+              permission: lt.admin
+          permissions:
+            lt.admin:
+              default: op
+          EOF
+          cat > src/main/java/lt/LTSouls.java <<'EOF'
+          package lt;
+          import org.bukkit.*;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.*;
+          import org.bukkit.event.entity.*;
+          import org.bukkit.event.player.*;
+          import org.bukkit.event.inventory.*;
+          import org.bukkit.inventory.*;
+          import org.bukkit.inventory.meta.*;
+          import org.bukkit.persistence.*;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.*;
+          import org.bukkit.enchantments.Enchantment;
+          import java.util.*;
+          import static org.bukkit.Material.*;
+          import static org.bukkit.persistence.PersistentDataType.*;
+          public final class LTSouls extends JavaPlugin implements Listener {
+           final NamespacedKey key=new NamespacedKey(this,"soul"),coin=new NamespacedKey("ffa-kb","coins");
+           ItemStack soul(){
+            var i=new ItemStack(ECHO_SHARD);var m=i.getItemMeta();
+            m.setItemModel(new NamespacedKey("ltffa","soul"));m.setDisplayName("§bДуша");m.setLore(List.of("§740 монет • /souls"));
+            m.getPersistentDataContainer().set(key,BYTE,(byte)1);i.setItemMeta(m);return i;
+           }
+           public void onEnable(){Bukkit.getPluginManager().registerEvents(this,this);}
+           @EventHandler(priority=EventPriority.HIGH) public void death(PlayerDeathEvent e){
+            var p=e.getEntity();if(p.getWorld().getName().equals("world"))p.getWorld().dropItemNaturally(p.getLocation(),soul());
+           }
+           public boolean onCommand(CommandSender s,Command c,String l,String[] args){
+            if(!(s instanceof Player p))return false;
+            int n=0;var inv=p.getInventory();
+            for(int j=0;j<=40;j++){
+             var i=inv.getItem(j);if(i==null||i.getType()!=ECHO_SHARD||!i.getItemMeta().getPersistentDataContainer().has(key,BYTE))continue;
+             n+=i.getAmount();inv.setItem(j,null);
+            }
+            var d=p.getPersistentDataContainer();d.set(coin,LONG,d.getOrDefault(coin,LONG,0L)+40L*n);
+            p.sendMessage("§bДуш обменено — "+n+" • Монеты +"+40*n);return true;
+           }
+          }
+          EOF
+          mkdir -p LTSouls/lt
+          cat > LTSouls/plugin.yml <<'EOF'
+          name: LTSouls
+          main: lt.LTSouls
+          version: '1.0'
+          api-version: '1.21.11'
+          commands:
+            souls: {}
+          EOF
+          cat > src/main/java/lt/LTJump.java <<'EOF'
+          package lt;
+          import org.bukkit.*;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.*;
+          import org.bukkit.event.entity.*;
+          import org.bukkit.event.player.*;
+          import org.bukkit.event.inventory.*;
+          import org.bukkit.inventory.*;
+          import org.bukkit.inventory.meta.*;
+          import org.bukkit.persistence.*;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.*;
+          import org.bukkit.enchantments.Enchantment;
+          import java.util.*;
+          import static org.bukkit.Material.*;
+          import static org.bukkit.persistence.PersistentDataType.*;
+          public final class LTJump extends JavaPlugin implements Listener {
+           final Set<UUID> falling=new HashSet<>();
+           public void onEnable(){Bukkit.getPluginManager().registerEvents(this,this);}
+           boolean near(Location l){return l.getWorld().getName().equals("world")&&Math.abs(l.getX())<40&&Math.abs(l.getZ())<40;}
+           @EventHandler(ignoreCancelled=true) public void move(PlayerMoveEvent e){
+            var p=e.getPlayer();var id=p.getUniqueId();var a=e.getFrom();var b=e.getTo();if(b==null)return;
+            if(near(a)&&a.getY()>=272&&b.getY()<272&&a.getY()<285&&!p.isFlying()&&!p.isGliding())falling.add(id);
+            if(falling.contains(id)&&(p.isFlying()||p.isGliding()||p.isInsideVehicle()||p.isInWater()||p.isSwimming()||p.isClimbing()||p.isOnGround()&&a.getY()<272&&b.getY()>=a.getY()))falling.remove(id);
+           }
+           @EventHandler public void damage(EntityDamageEvent e){if(e.getCause()==EntityDamageEvent.DamageCause.FALL&&falling.remove(e.getEntity().getUniqueId()))e.setCancelled(true);}
+           @EventHandler(ignoreCancelled=true) public void tp(PlayerTeleportEvent e){falling.remove(e.getPlayer().getUniqueId());}
+           @EventHandler public void death(PlayerDeathEvent e){falling.remove(e.getEntity().getUniqueId());}
+           @EventHandler public void quit(PlayerQuitEvent e){falling.remove(e.getPlayer().getUniqueId());}
+          }
+          EOF
+          mkdir -p LTJump/lt
+          cat > LTJump/plugin.yml <<'EOF'
+          name: LTJump
+          main: lt.LTJump
+          version: '1.0'
+          api-version: '1.21.11'
+          EOF
+          mvn -q compile
+          for n in LTMarket LTSouls LTJump; do
+            cp target/classes/lt/$n*.class $n/lt/
+            jar cf dist/$n.jar -C $n .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LTFFA-Modules
+          path: dist/
