@@ -37,7 +37,7 @@ jobs:
            final NamespacedKey trapKey=new NamespacedKey(this,"turntrap");
            ItemStack turnTrap(){
             var i=new ItemStack(TRIPWIRE_HOOK);var m=i.getItemMeta();
-            m.setDisplayName("§6Ловушка • Сеть");m.setLore(List.of("§7ПКМ — прицелиться • Shift — повернуть","§7ЛКМ — поставить • смени слот для отмены","§7Замедляет первого противника на 4 с"));
+            m.setDisplayName("§6Сеть • 4 направления");m.setLore(List.of("§7ПКМ — прицелиться • Shift — повернуть","§7ЛКМ — поставить • смени слот для отмены","§7Замедляет первого противника на 4 с"));
             m.getPersistentDataContainer().set(trapKey,BYTE,(byte)1);i.setItemMeta(m);return i;
            }
            boolean isTrap(ItemStack i){return i!=null&&i.getType()==TRIPWIRE_HOOK&&i.hasItemMeta()&&i.getItemMeta().getPersistentDataContainer().has(trapKey,BYTE);}
@@ -47,6 +47,37 @@ jobs:
             Location cell(int a,int b){return start.clone().add(dx()*a-dz()*b,0,dz()*a+dx()*b);}
             List<Location> cells(){return List.of(cell(0,0),cell(1,0),cell(2,0),cell(2,1),cell(2,-1));}
             boolean covers(Location l){if(!start.getWorld().equals(l.getWorld()))return false;double x=l.getX()-start.getX(),z=l.getZ()-start.getZ(),a=x*dx()+z*dz(),b=z*dx()-x*dz();return Math.abs(l.getY()-start.getY())<.85&&a>=-.5&&a<2.5&&Math.abs(b)<(a>=1.5?1.5:.5);}
+           }
+           final Map<Net,List<BlockDisplay>> models=new HashMap<>();
+           void removeVisual(Net n){
+            var list=models.remove(n);if(list!=null)for(var d:list)d.remove();
+           }
+           boolean show(Net t,Player owner,boolean preview){
+            removeVisual(t);
+            List<BlockDisplay> parts=new ArrayList<>();models.put(t,parts);
+            try{
+             int index=0;
+             for(Location cell:t.cells()){
+              Material material=preview?(allowed(owner,t)?LIME_CARPET:RED_CARPET):(index==0?LIGHT_WEIGHTED_PRESSURE_PLATE:BLACK_CARPET);
+              var d=cell.getWorld().spawn(cell.clone().add(-.5,.025,-.5),BlockDisplay.class,v->{
+               v.setPersistent(false);v.setVisibleByDefault(!preview);v.setGravity(false);v.setInvulnerable(true);
+               v.setBlock(material.createBlockData());v.setBrightness(new Display.Brightness(15,15));
+              });
+              parts.add(d);if(!d.isValid())throw new IllegalStateException("Display spawn blocked");
+              if(preview)owner.showEntity(this,d);index++;
+             }
+             return true;
+            }catch(RuntimeException ex){removeVisual(t);getLogger().warning("Trap model: "+ex);return false;}
+           }
+           void endAim(UUID id){var old=previews.remove(id);if(old!=null)removeVisual(old);}
+           void preview(Player p,Net t){
+            endAim(t.owner);
+            if(show(t,p,true))previews.put(t.owner,t);
+            else p.sendMessage("§cНе удалось показать модель. Ловушка сохранена.");
+           }
+           public void onDisable(){for(var n:new ArrayList<>(models.keySet()))removeVisual(n);nets.clear();previews.clear();}
+           void cleanupVisuals(){
+            for(var n:new ArrayList<>(models.keySet()))if(!nets.contains(n)&&!n.equals(previews.get(n.owner)))removeVisual(n);
            }
            Map<UUID,Net> previews=new HashMap<>();
            List<Net> nets=new ArrayList<>();
@@ -69,8 +100,9 @@ jobs:
             switch(e.getAction()){
              case RIGHT_CLICK_AIR,RIGHT_CLICK_BLOCK -> {
               var b=p.getTargetBlockExact(6);if(b==null){p.sendMessage("§7Наведи на землю");return;}
+              if(!p.getWorld().getName().equals("world")||b.getY()>=245){p.sendMessage("§cСпустись на арену. На спавне ставить ловушки нельзя.");return;}
               var at=b.getLocation().add(.5,1,.5);
-              previews.put(id,new Net(id,at,Math.floorMod(Math.round(p.getLocation().getYaw()/90f),4),System.currentTimeMillis()+30000));
+              preview(p,new Net(id,at,Math.floorMod(Math.round(p.getLocation().getYaw()/90f),4),System.currentTimeMillis()+30000));
               p.sendMessage("§eShift — поворот • ЛКМ — поставить • смени слот для отмены");
              }
              case LEFT_CLICK_AIR,LEFT_CLICK_BLOCK -> confirm(p);
@@ -79,7 +111,7 @@ jobs:
            }
            @EventHandler(ignoreCancelled=true) public void turn(PlayerToggleSneakEvent e){
             if(!e.isSneaking())return;var p=e.getPlayer();var t=previews.get(p.getUniqueId());if(t==null||!isTrap(p.getInventory().getItemInMainHand()))return;
-            int d=(t.dir+1)%4;previews.put(t.owner,new Net(t.owner,t.start,d,System.currentTimeMillis()+30000));
+            int d=(t.dir+1)%4;preview(p,new Net(t.owner,t.start,d,System.currentTimeMillis()+30000));
             p.sendMessage("§bПоворот • "+List.of("Юг","Запад","Север","Восток").get(d));
            }
            void confirm(Player p){
@@ -87,8 +119,10 @@ jobs:
             if(t==null||!isTrap(held)||t.end<System.currentTimeMillis())return;
             if(!allowed(p,t)){p.sendMessage("§cНужно ровное свободное место на арене");return;}
             if(nets.stream().filter(n->n.owner.equals(t.owner)).count()>=2){p.sendMessage("§cМаксимум две ловушки");return;}
-            previews.remove(t.owner);nets.add(new Net(t.owner,t.start,t.dir,System.currentTimeMillis()+120000));
-            held.setAmount(held.getAmount()-1);p.getInventory().setItemInMainHand(held);p.sendMessage("§aЛовушка установлена на 2 минуты");
+            Net placed=new Net(t.owner,t.start,t.dir,System.currentTimeMillis()+120000);
+            if(!show(placed,p,false)){p.sendMessage("§cНе удалось поставить. Предмет сохранён.");return;}
+            endAim(t.owner);nets.add(placed);p.playSound(p.getLocation(),Sound.BLOCK_TRIPWIRE_ATTACH,1,1);
+            held.setAmount(held.getAmount()-1);p.getInventory().setItemInMainHand(held);p.sendMessage("§aЛовушка установлена на 2 минуты • сработает на другого игрока");
            }
            void drawNet(Player p,Net n,Color c){
             var dust=new Particle.DustOptions(c,1.3f);
@@ -96,7 +130,7 @@ jobs:
            }
            int phase;
            void netsTick(){
-            long now=System.currentTimeMillis();
+            cleanupVisuals();long now=System.currentTimeMillis();
             previews.values().removeIf(t->{var p=Bukkit.getPlayer(t.owner);return p==null||t.end<now||!isTrap(p.getInventory().getItemInMainHand())||p.getWorld()!=t.start.getWorld()||p.getLocation().distanceSquared(t.start)>64;});
             boolean render=phase++%4==0;
             if(render)for(Net t:previews.values()){var p=Bukkit.getPlayer(t.owner);drawNet(p,t,allowed(p,t)?Color.LIME:Color.RED);}
@@ -105,8 +139,8 @@ jobs:
              var owner=Bukkit.getPlayer(t.owner);if(owner==null)return true;
              if(render&&owner.getWorld()==t.start.getWorld()&&owner.getLocation().distanceSquared(t.start)<625)drawNet(owner,t,Color.YELLOW);
              for(Player v:t.start.getWorld().getPlayers()){
-              if(v.equals(owner)||v.isDead()||v.getGameMode()!=GameMode.SURVIVAL||v.isInvulnerable()||!t.covers(v.getLocation()))continue;
-              v.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,80,3));v.sendMessage("§6Ты попал в ловушку");owner.sendMessage("§6В ловушку попал "+v.getName());return true;
+              if(now<t.end-118500L||v.equals(owner)||v.isDead()||v.getGameMode()!=GameMode.SURVIVAL||v.isInvulnerable()||!t.covers(v.getLocation()))continue;
+              v.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,80,3));v.sendMessage("§6Ты попал в ловушку");owner.sendMessage("§6В ловушку попал "+v.getName());v.playSound(v.getLocation(),Sound.BLOCK_TRIPWIRE_CLICK_ON,1,1);return true;
              }
              return false;
             });
@@ -178,9 +212,7 @@ jobs:
               for(int j=36;j<45;j++)if(j!=40)inv.setItem(j,label(item(GRAY_STAINED_GLASS_PANE,1),"По центру — вторая рука"));
              }else{
               for(int j=0;j<goods.size();j++)inv.setItem(j,label(goods.get(j),prices.get(j)+" мон."));
-              inv.setItem(24,label(turnTrap(),"Ловушка • Сеть • 100 мон."));
-              trap=getConfig().getItemStack("trap");
-              if(trap!=null)inv.setItem(25,label(trap,"Ловушка LTBlueprint • 100 мон."));
+              inv.setItem(24,label(turnTrap(),"ПКМ → Shift → ЛКМ • 100 мон."));
               inv.setItem(26,label(item(SOUL_LANTERN,1),"Обмен душ — /souls"));
              }
              p.openInventory(inv);
@@ -200,7 +232,7 @@ jobs:
             }
             if(!(s instanceof Player p))return false;
             switch(c.getName()){
-             case "lttrap":if(p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;var i=p.getInventory().getItemInMainHand().clone();if(i.getType().isAir())return false;i.setAmount(1);getConfig().set("trap",i);saveConfig();p.sendMessage("Образец трапки сохранён");break;
+             case "lttrap":p.sendMessage("§7В магазине продаётся Сеть. Образец не требуется.");break;
              case "coins":p.sendMessage("Монеты — "+bal(p));break;
              default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
             }return true;
@@ -213,7 +245,7 @@ jobs:
             e.setCancelled(true);
             if(m.a!=null||j<0||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
             if(j==26){Bukkit.getScheduler().runTask(this,()->{if(p.getOpenInventory().getTopInventory()==m.inv){p.closeInventory();p.performCommand("ltsouls:souls");}});return;}
-            ItemStack i=j<goods.size()?goods.get(j):j==24?turnTrap():j==25?m.trap:null;if(i==null)return;
+            ItemStack i=j<goods.size()?goods.get(j):j==24?turnTrap():null;if(i==null)return;
             int cost=j>=24?100:prices.get(j);
             if(bal(p)<cost){p.sendMessage("§cНе хватает монет");return;}
             int free=p.getInventory().firstEmpty();if(free<0){p.sendMessage("Освободи слот");return;}
@@ -238,7 +270,7 @@ jobs:
           cat > LTMarket/plugin.yml <<'EOF'
           name: LTMarket
           main: lt.LTMarket
-          version: '1.3'
+          version: '1.4'
           api-version: '1.21.11'
           commands:
             ltkit:
