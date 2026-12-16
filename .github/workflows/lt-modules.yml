@@ -103,7 +103,7 @@ jobs:
             }
             if(!(s instanceof Player p))return false;
             switch(c.getName()){
-             case "lttrap":var i=p.getInventory().getItemInMainHand().clone();if(i.getType().isAir())return false;i.setAmount(1);getConfig().set("trap",i);saveConfig();p.sendMessage("Образец трапки сохранён");break;
+             case "lttrap":if(p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;var i=p.getInventory().getItemInMainHand().clone();if(i.getType().isAir())return false;i.setAmount(1);getConfig().set("trap",i);saveConfig();p.sendMessage("Образец трапки сохранён");break;
              case "ltcoins":p.sendMessage("Монеты — "+bal(p));break;
              default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
             }return true;
@@ -115,6 +115,7 @@ jobs:
             if(m.a!=null&&((j>=0&&j<36)||j==40)&&(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
             e.setCancelled(true);
             if(m.a!=null||j<0||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
+            if(j==26){Bukkit.getScheduler().runTask(this,()->{if(p.getOpenInventory().getTopInventory()==m.inv){p.closeInventory();p.performCommand("ltsouls:souls");}});return;}
             ItemStack i=j<goods.size()?goods.get(j):j==25?m.trap:null;if(i==null)return;
             int cost=j==25?100:prices.get(j);
             if(bal(p)<cost){p.sendMessage("§cНе хватает монет");return;}
@@ -225,7 +226,8 @@ jobs:
           import static org.bukkit.persistence.PersistentDataType.*;
           public final class LTJump extends JavaPlugin implements Listener {
            final Set<UUID> falling=new HashSet<>();
-           public void onEnable(){Bukkit.getPluginManager().registerEvents(this,this);}
+           public void onEnable(){Bukkit.getPluginManager().registerEvents(this,this);
+           Bukkit.getScheduler().runTaskTimer(this,()->falling.removeIf(id->{Player p=Bukkit.getPlayer(id);return p==null||p.isOnGround()||p.isInWater()||p.isGliding()||p.isFlying()||p.isInsideVehicle()||p.isClimbing();}),1,1);}
            boolean near(Location l){return l.getWorld().getName().equals("world")&&Math.abs(l.getX())<40&&Math.abs(l.getZ())<40;}
            @EventHandler(ignoreCancelled=true) public void move(PlayerMoveEvent e){
             var p=e.getPlayer();var id=p.getUniqueId();var a=e.getFrom();var b=e.getTo();if(b==null)return;
