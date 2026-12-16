@@ -296,7 +296,7 @@ jobs:
              b=Bukkit.getScoreboardManager().getNewScoreboard();owned.put(id,b);p.setScoreboard(b);
             }
             Objective o=b.getObjective(DisplaySlot.SIDEBAR);
-            if(o!=null&&o!=active.get(id))return;
+            if(b!=owned.get(id)||o!=null&&(!o.getName().equals("ltffa")||!active.containsKey(id)))return;
             if(o==null){
              if(b!=owned.get(id)||b.getObjective("ltffa")!=null)return;
              o=b.registerNewObjective("ltffa",Criteria.DUMMY,title);
@@ -316,7 +316,7 @@ jobs:
            }
            void clear(Player p){
             UUID id=p.getUniqueId();Scoreboard b=owned.remove(id);Objective o=active.remove(id);
-            if(b!=null&&p.getScoreboard()==b&&o!=null&&b.getObjective(DisplaySlot.SIDEBAR)==o)p.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
+            if(b!=null&&p.getScoreboard()==b&&o!=null&&b.getObjective(DisplaySlot.SIDEBAR)!=null&&b.getObjective(DisplaySlot.SIDEBAR).getName().equals("ltffa"))p.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
            }
            @EventHandler public void leave(PlayerQuitEvent e){clear(e.getPlayer());}
            public void onDisable(){for(Player p:Bukkit.getOnlinePlayers())clear(p);}
