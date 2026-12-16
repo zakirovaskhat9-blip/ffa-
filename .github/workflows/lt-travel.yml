@@ -34,116 +34,27 @@ jobs:
           import static org.bukkit.Material.*;
           import static org.bukkit.persistence.PersistentDataType.*;
           public final class LTMarket extends JavaPlugin implements Listener {
-           final NamespacedKey trapKey=new NamespacedKey(this,"turntrap");
-           ItemStack turnTrap(){
-            var i=new ItemStack(TRIPWIRE_HOOK);var m=i.getItemMeta();
-            m.setDisplayName("§6Сеть • 4 направления");m.setLore(List.of("§7ПКМ — прицелиться • Shift — повернуть","§7ЛКМ — поставить • смени слот для отмены","§7Замедляет первого противника на 4 с"));
-            m.getPersistentDataContainer().set(trapKey,BYTE,(byte)1);i.setItemMeta(m);return i;
+           boolean blueprintReady(){
+            var plugin=Bukkit.getPluginManager().getPlugin("LTBlueprint");
+            if(plugin!=null&&plugin.isEnabled())return true;
+            var cmd=Bukkit.getPluginCommand("ltbp");
+            return cmd!=null&&cmd.getPlugin().isEnabled();
            }
-           boolean isTrap(ItemStack i){return i!=null&&i.getType()==TRIPWIRE_HOOK&&i.hasItemMeta()&&i.getItemMeta().getPersistentDataContainer().has(trapKey,BYTE);}
-           record Net(UUID owner,Location start,int dir,long end){
-            int dx(){return new int[]{0,-1,0,1}[dir];}
-            int dz(){return new int[]{1,0,-1,0}[dir];}
-            Location cell(int a,int b){return start.clone().add(dx()*a-dz()*b,0,dz()*a+dx()*b);}
-            List<Location> cells(){return List.of(cell(0,0),cell(1,0),cell(2,0),cell(2,1),cell(2,-1));}
-            boolean covers(Location l){if(!start.getWorld().equals(l.getWorld()))return false;double x=l.getX()-start.getX(),z=l.getZ()-start.getZ(),a=x*dx()+z*dz(),b=z*dx()-x*dz();return Math.abs(l.getY()-start.getY())<.85&&a>=-.5&&a<2.5&&Math.abs(b)<(a>=1.5?1.5:.5);}
+           boolean isOldNet(ItemStack i){
+            return i!=null&&i.hasItemMeta()&&i.getItemMeta().getPersistentDataContainer().has(new NamespacedKey(this,"turntrap"),BYTE);
            }
-           final Map<Net,List<BlockDisplay>> models=new HashMap<>();
-           void removeVisual(Net n){
-            var list=models.remove(n);if(list!=null)for(var d:list)d.remove();
+           ItemStack sample(){
+            ItemStack i=getConfig().getItemStack("trap");
+            if(i==null||i.getType().isAir()||isOldNet(i))return null;
+            var copy=i.clone();copy.setAmount(1);return copy;
            }
-           boolean show(Net t,Player owner,boolean preview){
-            removeVisual(t);
-            List<BlockDisplay> parts=new ArrayList<>();models.put(t,parts);
-            try{
-             int index=0;
-             for(Location cell:t.cells()){
-              Material material=preview?(allowed(owner,t)?LIME_CARPET:RED_CARPET):(index==0?LIGHT_WEIGHTED_PRESSURE_PLATE:BLACK_CARPET);
-              var d=cell.getWorld().spawn(cell.clone().add(-.5,.025,-.5),BlockDisplay.class,v->{
-               v.setPersistent(false);v.setVisibleByDefault(!preview);v.setGravity(false);v.setInvulnerable(true);
-               v.setBlock(material.createBlockData());v.setBrightness(new Display.Brightness(15,15));
-              });
-              parts.add(d);if(!d.isValid())throw new IllegalStateException("Display spawn blocked");
-              if(preview)owner.showEntity(this,d);index++;
-             }
-             return true;
-            }catch(RuntimeException ex){removeVisual(t);getLogger().warning("Trap model: "+ex);return false;}
-           }
-           void endAim(UUID id){var old=previews.remove(id);if(old!=null)removeVisual(old);}
-           void preview(Player p,Net t){
-            endAim(t.owner);
-            if(show(t,p,true))previews.put(t.owner,t);
-            else p.sendMessage("§cНе удалось показать модель. Ловушка сохранена.");
-           }
-           public void onDisable(){for(var n:new ArrayList<>(models.keySet()))removeVisual(n);nets.clear();previews.clear();}
-           void cleanupVisuals(){
-            for(var n:new ArrayList<>(models.keySet()))if(!nets.contains(n)&&!n.equals(previews.get(n.owner)))removeVisual(n);
-           }
-           Map<UUID,Net> previews=new HashMap<>();
-           List<Net> nets=new ArrayList<>();
-           void clearNet(Player p){previews.remove(p.getUniqueId());nets.removeIf(t->t.owner.equals(p.getUniqueId()));}
-           @EventHandler public void disconnect(PlayerQuitEvent e){clearNet(e.getPlayer());}
-           @EventHandler public void stopAim(PlayerItemHeldEvent e){previews.remove(e.getPlayer().getUniqueId());}
-           @EventHandler public void stopAim(PlayerTeleportEvent e){previews.remove(e.getPlayer().getUniqueId());}
-           @EventHandler public void stopAim(PlayerDeathEvent e){previews.remove(e.getEntity().getUniqueId());}
-           boolean allowed(Player p,Net t){
-            if(!p.getWorld().equals(t.start.getWorld())||!p.getWorld().getName().equals("world")||p.getLocation().distanceSquared(t.start)>64||t.start.getY()>245||p.getGameMode()==GameMode.SPECTATOR)return false;
-            for(var l:t.cells()){
-             if(!l.getWorld().getWorldBorder().isInside(l)||!l.getBlock().getType().isAir()||!l.getBlock().getRelative(0,-1,0).getType().isSolid())return false;
-             for(Net old:nets)if(old.covers(l))return false;
-            }
-            return true;
-           }
-           @EventHandler public void aim(PlayerInteractEvent e){
-            Player p=e.getPlayer();if(e.getHand()!=EquipmentSlot.HAND||!isTrap(e.getItem()))return;
-            e.setCancelled(true);UUID id=p.getUniqueId();
-            switch(e.getAction()){
-             case RIGHT_CLICK_AIR,RIGHT_CLICK_BLOCK -> {
-              var b=p.getTargetBlockExact(6);if(b==null){p.sendMessage("§7Наведи на землю");return;}
-              if(!p.getWorld().getName().equals("world")||b.getY()>=245){p.sendMessage("§cСпустись на арену. На спавне ставить ловушки нельзя.");return;}
-              var at=b.getLocation().add(.5,1,.5);
-              preview(p,new Net(id,at,Math.floorMod(Math.round(p.getLocation().getYaw()/90f),4),System.currentTimeMillis()+30000));
-              p.sendMessage("§eShift — поворот • ЛКМ — поставить • смени слот для отмены");
-             }
-             case LEFT_CLICK_AIR,LEFT_CLICK_BLOCK -> confirm(p);
-             default -> {}
-            }
-           }
-           @EventHandler(ignoreCancelled=true) public void turn(PlayerToggleSneakEvent e){
-            if(!e.isSneaking())return;var p=e.getPlayer();var t=previews.get(p.getUniqueId());if(t==null||!isTrap(p.getInventory().getItemInMainHand()))return;
-            int d=(t.dir+1)%4;preview(p,new Net(t.owner,t.start,d,System.currentTimeMillis()+30000));
-            p.sendMessage("§bПоворот • "+List.of("Юг","Запад","Север","Восток").get(d));
-           }
-           void confirm(Player p){
-            var t=previews.get(p.getUniqueId());var held=p.getInventory().getItemInMainHand();
-            if(t==null||!isTrap(held)||t.end<System.currentTimeMillis())return;
-            if(!allowed(p,t)){p.sendMessage("§cНужно ровное свободное место на арене");return;}
-            if(nets.stream().filter(n->n.owner.equals(t.owner)).count()>=2){p.sendMessage("§cМаксимум две ловушки");return;}
-            Net placed=new Net(t.owner,t.start,t.dir,System.currentTimeMillis()+120000);
-            if(!show(placed,p,false)){p.sendMessage("§cНе удалось поставить. Предмет сохранён.");return;}
-            endAim(t.owner);nets.add(placed);p.playSound(p.getLocation(),Sound.BLOCK_TRIPWIRE_ATTACH,1,1);
-            held.setAmount(held.getAmount()-1);p.getInventory().setItemInMainHand(held);p.sendMessage("§aЛовушка установлена на 2 минуты • сработает на другого игрока");
-           }
-           void drawNet(Player p,Net n,Color c){
-            var dust=new Particle.DustOptions(c,1.3f);
-            for(var l:n.cells())for(int k=0;k<4;k++)p.spawnParticle(Particle.DUST,l.clone().add((k%2==0?-.32:.32),.14,(k<2?-.32:.32)),1,0,0,0,0,dust);
-           }
-           int phase;
-           void netsTick(){
-            cleanupVisuals();long now=System.currentTimeMillis();
-            previews.values().removeIf(t->{var p=Bukkit.getPlayer(t.owner);return p==null||t.end<now||!isTrap(p.getInventory().getItemInMainHand())||p.getWorld()!=t.start.getWorld()||p.getLocation().distanceSquared(t.start)>64;});
-            boolean render=phase++%4==0;
-            if(render)for(Net t:previews.values()){var p=Bukkit.getPlayer(t.owner);drawNet(p,t,allowed(p,t)?Color.LIME:Color.RED);}
-            nets.removeIf(t->{
-             if(t.end<now)return true;
-             var owner=Bukkit.getPlayer(t.owner);if(owner==null)return true;
-             if(render&&owner.getWorld()==t.start.getWorld()&&owner.getLocation().distanceSquared(t.start)<625)drawNet(owner,t,Color.YELLOW);
-             for(Player v:t.start.getWorld().getPlayers()){
-              if(now<t.end-118500L||v.equals(owner)||v.isDead()||v.getGameMode()!=GameMode.SURVIVAL||v.isInvulnerable()||!t.covers(v.getLocation()))continue;
-              v.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,80,3));v.sendMessage("§6Ты попал в ловушку");owner.sendMessage("§6В ловушку попал "+v.getName());v.playSound(v.getLocation(),Sound.BLOCK_TRIPWIRE_CLICK_ON,1,1);return true;
-             }
-             return false;
-            });
+           void bind(Player p){
+            if(!p.hasPermission("lt.admin")||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return;
+            if(!blueprintReady()){p.sendMessage("§cСначала включи LTBlueprint.");return;}
+            var i=p.getInventory().getItemInMainHand().clone();
+            if(i.getType().isAir()||isOldNet(i)||!i.hasItemMeta()){p.sendMessage("§cВозьми в основную руку оригинальную ловушку LTBlueprint.");return;}
+            i.setAmount(1);getConfig().set("trap",i);saveConfig();
+            p.sendMessage("§aОбразец для /shop сохранён. Ловушка стоит 100 монет.");
            }
            final NamespacedKey money=new NamespacedKey("ffa-kb","coins"),layout=new NamespacedKey("ffa-kb","kit_layout"),given=new NamespacedKey(this,"given");
            ItemStack item(Material m,int n,Object... ench){
@@ -162,7 +73,6 @@ jobs:
            List<ItemStack> goods=new ArrayList<>();List<Integer> prices=new ArrayList<>();
            void sell(ItemStack i,int price){goods.add(i);prices.add(price);}
            public void onEnable(){
-            Bukkit.getScheduler().runTaskTimer(this,this::netsTick,2L,2L);
             kit=new ItemStack[]{item(DIAMOND_SWORD,1,Enchantment.SHARPNESS,5),tool(DIAMOND_PICKAXE),tool(DIAMOND_AXE),item(GOLDEN_APPLE,64),item(GOLDEN_APPLE,64),item(COBWEB,24),item(FLINT_AND_STEEL,1),item(BUCKET,8),item(OAK_LOG,64),item(COBBLESTONE,64),item(ENDER_PEARL,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),item(WATER_BUCKET,1),potion(),item(TNT,8),item(TOTEM_OF_UNDYING,1)};
             armor=List.of(DIAMOND_BOOTS,DIAMOND_LEGGINGS,DIAMOND_CHESTPLATE,DIAMOND_HELMET).stream().map(m->item(m,1,Enchantment.PROTECTION,3)).toArray(ItemStack[]::new);
             for(var a:armor)sell(a,10);
@@ -212,7 +122,8 @@ jobs:
               for(int j=36;j<45;j++)if(j!=40)inv.setItem(j,label(item(GRAY_STAINED_GLASS_PANE,1),"По центру — вторая рука"));
              }else{
               for(int j=0;j<goods.size();j++)inv.setItem(j,label(goods.get(j),prices.get(j)+" мон."));
-              inv.setItem(24,label(turnTrap(),"ПКМ → Shift → ЛКМ • 100 мон."));
+              trap=blueprintReady()?sample():null;
+              inv.setItem(25,label(trap==null?item(BARRIER,1):trap,trap==null?(blueprintReady()?"Настройка — /lttrap":"LTBlueprint отключён"):"Ловушка LTBlueprint • 100 мон."));
               inv.setItem(26,label(item(SOUL_LANTERN,1),"Обмен душ — /souls"));
              }
              p.openInventory(inv);
@@ -232,7 +143,7 @@ jobs:
             }
             if(!(s instanceof Player p))return false;
             switch(c.getName()){
-             case "lttrap":p.sendMessage("§7В магазине продаётся Сеть. Образец не требуется.");break;
+             case "lttrap":bind(p);break;
              case "coins":p.sendMessage("Монеты — "+bal(p));break;
              default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
             }return true;
@@ -245,8 +156,9 @@ jobs:
             e.setCancelled(true);
             if(m.a!=null||j<0||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.RIGHT))return;
             if(j==26){Bukkit.getScheduler().runTask(this,()->{if(p.getOpenInventory().getTopInventory()==m.inv){p.closeInventory();p.performCommand("ltsouls:souls");}});return;}
-            ItemStack i=j<goods.size()?goods.get(j):j==24?turnTrap():null;if(i==null)return;
-            int cost=j>=24?100:prices.get(j);
+            if(j==25&&(!blueprintReady()||m.trap==null||!m.trap.equals(sample()))){p.sendMessage("§cЛовушка недоступна. Монеты не списаны.");return;}
+            ItemStack i=j<goods.size()?goods.get(j):j==25?m.trap:null;if(i==null)return;
+            int cost=j==25?100:prices.get(j);
             if(bal(p)<cost){p.sendMessage("§cНе хватает монет");return;}
             int free=p.getInventory().firstEmpty();if(free<0){p.sendMessage("Освободи слот");return;}
             pay(p,-cost);p.getInventory().setItem(free,i.clone());p.sendMessage("§aПокупка −"+cost+" • Осталось "+bal(p));
@@ -270,7 +182,8 @@ jobs:
           cat > LTMarket/plugin.yml <<'EOF'
           name: LTMarket
           main: lt.LTMarket
-          version: '1.4'
+          version: '1.5'
+          softdepend: [LTBlueprint]
           api-version: '1.21.11'
           commands:
             ltkit:
@@ -287,108 +200,12 @@ jobs:
             lt.admin:
               default: op
           EOF
-          cat > src/main/java/lt/LTTravel.java <<'EOF'
-          package lt;
-          import org.bukkit.*;
-          import org.bukkit.command.*;
-          import org.bukkit.entity.*;
-          import org.bukkit.event.*;
-          import org.bukkit.event.entity.*;
-          import org.bukkit.event.player.*;
-          import org.bukkit.event.inventory.*;
-          import org.bukkit.inventory.*;
-          import org.bukkit.inventory.meta.*;
-          import org.bukkit.persistence.*;
-          import org.bukkit.plugin.java.JavaPlugin;
-          import org.bukkit.potion.*;
-          import org.bukkit.enchantments.Enchantment;
-          import java.util.*;
-          import static org.bukkit.Material.*;
-          import static org.bukkit.persistence.PersistentDataType.*;
-          public final class LTTravel extends JavaPlugin implements Listener {
-           private final Map<UUID,Long> combat=new HashMap<>();
-           public void onEnable(){
-            for(String row:List.of("spawn 0 274 0 180","mine 113 101 20 0","mount 113 180 63 0")){
-             String[] f=row.split(" "); if(!getConfig().contains(f[0])) {
-              getConfig().set(f[0]+".world","world");
-              for(int j=1;j<=4;j++)getConfig().set(f[0]+"."+List.of("","x","y","z","yaw").get(j),Integer.parseInt(f[j]));
-             }
-            }
-            saveConfig();Bukkit.getPluginManager().registerEvents(this,this);
-           }
-           @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
-           public void hit(EntityDamageByEntityEvent e){
-            if(!(e.getEntity() instanceof Player p))return;
-            Object a=e.getDamager();if(a instanceof Projectile b)a=b.getShooter();
-            if(a instanceof Player q&&!q.equals(p)){long t=System.nanoTime()+3000000000L;combat.put(p.getUniqueId(),t);combat.put(q.getUniqueId(),t);}
-           }
-           @EventHandler public void died(PlayerDeathEvent e){combat.remove(e.getEntity().getUniqueId());}
-           @EventHandler public void leave(PlayerQuitEvent e){combat.remove(e.getPlayer().getUniqueId());}
-           boolean locked(Player p){
-            Long t=combat.get(p.getUniqueId());if(t!=null&&System.nanoTime()<t)return true;
-            var cl=Bukkit.getPluginManager().getPlugin("CombatLogX");
-            if(cl!=null&&cl.isEnabled())try{
-             Object m=cl.getClass().getMethod("getCombatManager").invoke(cl);
-             for(var method:m.getClass().getMethods())if(method.getName().equals("isInCombat")&&method.getParameterCount()==1&&method.getParameterTypes()[0].isInstance(p))return Boolean.TRUE.equals(method.invoke(m,p));
-            }catch(ReflectiveOperationException ignored){}
-            return false;
-           }
-           final List<String> names=List.of("spawn","mine","mount");
-           public boolean onCommand(CommandSender s,Command cmd,String label,String[] args){
-            boolean set=cmd.getName().equals("ltset");
-            String n=set||cmd.getName().equals("ltwarp")?(args.length>0?args[0].toLowerCase(Locale.ROOT):""):cmd.getName();
-            if(!names.contains(n)){s.sendMessage("spawn / mine / mount");return true;}
-            if(set){
-             if(!s.hasPermission("lttravel.set"))return true;
-             Location l;
-             if(args.length==1&&s instanceof Player p)l=p.getLocation();
-             else try{
-              if(args.length!=4)throw new IllegalArgumentException();
-              l=new Location(Bukkit.getWorld("world"),Integer.parseInt(args[1]),Integer.parseInt(args[2]),Integer.parseInt(args[3]));
-             }catch(Exception ex){s.sendMessage("ltset "+n+" X Y Z");return true;}
-             if(l.getWorld()==null||!safe(l)){s.sendMessage("§cПроверь координаты ног и свободное место.");return true;}
-             getConfig().set(n+".world",l.getWorld().getName());getConfig().set(n+".x",l.getBlockX());getConfig().set(n+".y",l.getBlockY());getConfig().set(n+".z",l.getBlockZ());getConfig().set(n+".yaw",l.getYaw());saveConfig();s.sendMessage("§aТочка сохранена — "+n);return true;
-            }
-            if(!(s instanceof Player p))return true;
-            if(locked(p)){p.sendMessage("§cВ бою телепортация запрещена");return true;}
-            var w=Bukkit.getWorld(getConfig().getString(n+".world","world"));
-            if(w==null){p.sendMessage("Мир недоступен");return true;}
-            var l=new Location(w,getConfig().getInt(n+".x")+.5,getConfig().getInt(n+".y"),getConfig().getInt(n+".z")+.5,(float)getConfig().getDouble(n+".yaw"),0);
-            if(!safe(l)){p.sendMessage("§cТочка небезопасна или занята блоками");return true;}
-            if(p.teleport(l))p.sendMessage("§bТелепортация • "+n);return true;
-           }
-           boolean safe(Location l){
-            var w=l.getWorld();if(l.getY()<=w.getMinHeight()||l.getY()+1>=w.getMaxHeight()||!w.getWorldBorder().isInside(l))return false;
-            var b=l.getBlock();var f=b.getRelative(0,-1,0).getType();
-            return b.getType().isAir()&&b.getRelative(0,1,0).getType().isAir()&&f.isSolid()&&!Set.of(MAGMA_BLOCK,CACTUS,CAMPFIRE,SOUL_CAMPFIRE).contains(f);
-           }
-          }
-          EOF
-          mkdir -p LTTravel/lt
-          cat > LTTravel/plugin.yml <<'EOF'
-          name: LTTravel
-          version: '1.0'
-          main: lt.LTTravel
-          api-version: '1.21.11'
-          softdepend: [CombatLogX]
-          commands:
-            spawn: {}
-            mine: {}
-            mount:
-              aliases: [mountain]
-            ltwarp: {}
-            ltset:
-              permission: lttravel.set
-          permissions:
-            lttravel.set:
-              default: op
-          EOF
           mvn -q compile
-          for n in LTMarket LTTravel; do
+          for n in LTMarket; do
             cp target/classes/lt/$n*.class $n/lt/
             jar cf dist/$n.jar -C $n .
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: LTFFA-Travel-Market
+          name: LTMarket-1.5
           path: dist/
