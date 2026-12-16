@@ -257,8 +257,80 @@ jobs:
           version: '1.0'
           api-version: '1.21.11'
           EOF
+          cat > src/main/java/lt/LTBoard.java <<'EOF'
+          package lt;
+          import org.bukkit.*;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.*;
+          import org.bukkit.event.entity.*;
+          import org.bukkit.event.player.*;
+          import org.bukkit.event.inventory.*;
+          import org.bukkit.inventory.*;
+          import org.bukkit.inventory.meta.*;
+          import org.bukkit.persistence.*;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.*;
+          import org.bukkit.enchantments.Enchantment;
+          import java.util.*;
+          import static org.bukkit.Material.*;
+          import static org.bukkit.persistence.PersistentDataType.*;
+          import org.bukkit.scoreboard.*;
+          public final class LTBoard extends JavaPlugin implements Listener {
+           final NamespacedKey money=new NamespacedKey("ffa-kb","coins");
+           final Map<UUID,Scoreboard> owned=new HashMap<>();
+           final Map<UUID,Objective> active=new HashMap<>();
+           String title,accent;
+           String color(String s){return ChatColor.translateAlternateColorCodes('&',s);}
+           public void onEnable(){
+            getConfig().addDefault("title","&b&lLT&f&lFFA");getConfig().addDefault("accent","&b");
+            getConfig().options().copyDefaults(true);saveConfig();
+            title=color(getConfig().getString("title"));accent=color(getConfig().getString("accent"));
+            Bukkit.getPluginManager().registerEvents(this,this);
+            Bukkit.getScheduler().runTaskTimer(this,()->{for(Player p:Bukkit.getOnlinePlayers())update(p);},40,20);
+           }
+           void update(Player p){
+            UUID id=p.getUniqueId();Scoreboard b=p.getScoreboard();
+            if(b==Bukkit.getScoreboardManager().getMainScoreboard()){
+             if(b.getObjective(DisplaySlot.SIDEBAR)!=null)return;
+             b=Bukkit.getScoreboardManager().getNewScoreboard();owned.put(id,b);p.setScoreboard(b);
+            }
+            Objective o=b.getObjective(DisplaySlot.SIDEBAR);
+            if(o!=null&&o!=active.get(id))return;
+            if(o==null){
+             if(b!=owned.get(id)||b.getObjective("ltffa")!=null)return;
+             o=b.registerNewObjective("ltffa",Criteria.DUMMY,title);
+             active.put(id,o);
+             try{var type=Class.forName("io.papermc.paper.scoreboard.numbers.NumberFormat");Objective.class.getMethod("numberFormat",type).invoke(o,type.getMethod("blank").invoke(null));}catch(ReflectiveOperationException ignored){}
+             o.setDisplaySlot(DisplaySlot.SIDEBAR);
+            }
+            int k=p.getStatistic(Statistic.PLAYER_KILLS),d=p.getStatistic(Statistic.DEATHS);
+            long coins=p.getPersistentDataContainer().getOrDefault(money,LONG,0L);
+            String[] rows={" ","§7 Ник  §f"+p.getName(),"§7 Монеты  §6"+coins,"  ","§7 Убийства  "+accent+k,"§7 Смерти  "+accent+d,"§7 K/D  "+accent+String.format(Locale.ROOT,"%.2f",k/(double)Math.max(1,d)),"   ","§7 Пинг  §f"+p.getPing()+" мс ","    "};
+            for(int i=0;i<rows.length;i++){
+             String name="ltrow"+i,entry="§"+i;
+             Team t=b.getTeam(name);
+             if(t==null){t=b.registerNewTeam(name);t.addEntry(entry);o.getScore(entry).setScore(rows.length-i);}
+             if(!t.getPrefix().equals(rows[i]))t.setPrefix(rows[i]);
+            }
+           }
+           void clear(Player p){
+            UUID id=p.getUniqueId();Scoreboard b=owned.remove(id);Objective o=active.remove(id);
+            if(b!=null&&p.getScoreboard()==b&&o!=null&&b.getObjective(DisplaySlot.SIDEBAR)==o)p.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
+           }
+           @EventHandler public void leave(PlayerQuitEvent e){clear(e.getPlayer());}
+           public void onDisable(){for(Player p:Bukkit.getOnlinePlayers())clear(p);}
+          }
+          EOF
+          mkdir -p LTBoard/lt
+          cat > LTBoard/plugin.yml <<'EOF'
+          name: LTBoard
+          main: lt.LTBoard
+          version: '1.0'
+          api-version: '1.21.11'
+          EOF
           mvn -q compile
-          for n in LTMarket LTSouls LTJump; do
+          for n in LTMarket LTSouls LTJump LTBoard; do
             cp target/classes/lt/$n*.class $n/lt/
             jar cf dist/$n.jar -C $n .
           done
