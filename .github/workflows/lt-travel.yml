@@ -40,21 +40,13 @@ jobs:
             var cmd=Bukkit.getPluginCommand("ltbp");
             return cmd!=null&&cmd.getPlugin().isEnabled();
            }
-           boolean isOldNet(ItemStack i){
-            return i!=null&&i.hasItemMeta()&&i.getItemMeta().getPersistentDataContainer().has(new NamespacedKey(this,"turntrap"),BYTE);
-           }
            ItemStack sample(){
-            ItemStack i=getConfig().getItemStack("trap");
-            if(i==null||i.getType().isAir()||isOldNet(i))return null;
-            var copy=i.clone();copy.setAmount(1);return copy;
-           }
-           void bind(Player p){
-            if(!p.hasPermission("lt.admin")||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return;
-            if(!blueprintReady()){p.sendMessage("§cСначала включи LTBlueprint.");return;}
-            var i=p.getInventory().getItemInMainHand().clone();
-            if(i.getType().isAir()||isOldNet(i)||!i.hasItemMeta()){p.sendMessage("§cВозьми в основную руку оригинальную ловушку LTBlueprint.");return;}
-            i.setAmount(1);getConfig().set("trap",i);saveConfig();
-            p.sendMessage("§aОбразец для /shop сохранён. Ловушка стоит 100 монет.");
+            var i=new ItemStack(STICKY_PISTON,1);
+            var meta=i.getItemMeta();
+            meta.setDisplayName("§b§lДва на два • LTFFA");
+            meta.getPersistentDataContainer().set(new NamespacedKey("ltblueprint","kind"),STRING,"kit");
+            i.setItemMeta(meta);
+            return i;
            }
            final NamespacedKey money=new NamespacedKey("ffa-kb","coins"),layout=new NamespacedKey("ffa-kb","kit_layout"),given=new NamespacedKey(this,"given");
            ItemStack item(Material m,int n,Object... ench){
@@ -123,7 +115,7 @@ jobs:
              }else{
               for(int j=0;j<goods.size();j++)inv.setItem(j,label(goods.get(j),prices.get(j)+" мон."));
               trap=blueprintReady()?sample():null;
-              inv.setItem(25,label(trap==null?item(BARRIER,1):trap,trap==null?(blueprintReady()?"Настройка — /lttrap":"LTBlueprint отключён"):"Ловушка LTBlueprint • 100 мон."));
+              inv.setItem(25,label(trap==null?item(BARRIER,1):trap,trap==null?"LTBlueprint отключён":"Ловушка 2×2 • 100 мон."));
               inv.setItem(26,label(item(SOUL_LANTERN,1),"Обмен душ — /souls"));
              }
              p.openInventory(inv);
@@ -143,7 +135,7 @@ jobs:
             }
             if(!(s instanceof Player p))return false;
             switch(c.getName()){
-             case "lttrap":bind(p);break;
+             case "lttrap":p.sendMessage(blueprintReady()?"§aДва на два • LTFFA — 100 монет. Настройка не нужна.":"§cLTBlueprint отключён.");break;
              case "coins":p.sendMessage("Монеты — "+bal(p));break;
              default:if(!p.getItemOnCursor().getType().isAir()||p.getOpenInventory().getTopInventory().getHolder() instanceof Menu)return true;new Menu(p,c.getName().equals("ltkit"));
             }return true;
@@ -182,7 +174,7 @@ jobs:
           cat > LTMarket/plugin.yml <<'EOF'
           name: LTMarket
           main: lt.LTMarket
-          version: '1.5'
+          version: '1.6'
           softdepend: [LTBlueprint]
           api-version: '1.21.11'
           commands:
@@ -207,5 +199,5 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: LTMarket-1.5
+          name: LTMarket-1.6
           path: dist/
