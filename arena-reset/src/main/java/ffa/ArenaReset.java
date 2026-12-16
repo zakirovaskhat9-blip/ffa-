@@ -86,7 +86,7 @@ public final class ArenaReset extends JavaPlugin implements Listener {
     }
 
     private boolean inside(Pos p) {
-        return p.x >= -200 && p.x < 200 && p.z >= -200 && p.z < 200 && p.y > 48 && p.y < 246;
+        return p.x >= -200 && p.x < 200 && p.z >= -200 && p.z < 200 && p.y > 0 && p.y < 246;
     }
 
     private void checkpoint() throws IOException {
@@ -385,7 +385,7 @@ public final class ArenaReset extends JavaPlugin implements Listener {
             if(Math.max(Math.abs(dx),Math.abs(dz))!=radius||Math.abs(x+dx)>=200||Math.abs(z+dz)>=200)continue;
             if(!arena.isChunkLoaded((x+dx)>>4,(z+dz)>>4))continue;
             int highest=Math.min(245,arena.getHighestBlockYAt(x+dx,z+dz,HeightMap.MOTION_BLOCKING));
-            for(int y=highest;y>48;y--){
+            for(int y=highest;y>=0;y--){
                 Block ground=arena.getBlockAt(x+dx,y,z+dz);
                 var m=ground.getType();
                 if(!m.isSolid()||m==Material.MAGMA_BLOCK||m==Material.CACTUS||m==Material.POWDER_SNOW)continue;
